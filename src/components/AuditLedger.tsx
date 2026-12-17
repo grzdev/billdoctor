@@ -1,4 +1,4 @@
-import { Fragment, useState, type FormEvent } from "react";
+import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   AlertCircle,
   BadgeDollarSign,
@@ -14,7 +14,9 @@ import {
   ReceiptText,
   Scale,
   Sparkles,
+  Trash2,
 } from "lucide-react";
+import { Modal } from "./Modal";
 import {
   BENCHMARK_DISCLAIMER,
   BENCHMARK_SOURCES,
@@ -41,6 +43,7 @@ interface AuditLedgerProps {
   onSelectAllFindings: () => void;
   onClearAllFindings: () => void;
   onAddItem: (item: BillLineItem) => void;
+  onRemoveItem: (itemId: string) => void;
   scanTelemetry?: ScanTelemetry | null;
   sourceNote?: string | null;
 }
@@ -440,23 +443,27 @@ function SummaryCard({
         : "border-rule bg-paper/70 text-ink-muted";
 
   return (
-    <div className={`rounded-xl border p-4 sm:p-5 ${toneClass}`}>
-      <div className="flex items-start justify-between gap-3">
+    <div className={`rounded-xl border p-3 sm:p-5 ${toneClass}`}>
+      <div className="flex items-start justify-between gap-2 sm:gap-3">
         <p
-          className={`text-[10px] font-semibold uppercase tracking-[0.18em] ${labelClass}`}
+          className={`text-[9px] font-semibold uppercase leading-4 tracking-[0.14em] sm:text-[10px] sm:tracking-[0.18em] ${labelClass}`}
         >
           {label}
         </p>
         <span
-          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${iconClass}`}
+          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border sm:h-8 sm:w-8 ${iconClass}`}
         >
-          <Icon className="h-4 w-4" aria-hidden="true" />
+          <Icon className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
         </span>
       </div>
-      <p className="mono-tabular mt-3 text-[1.65rem] font-semibold leading-none tracking-[-0.03em] sm:text-[1.9rem]">
+      <p className="mono-tabular mt-2 text-lg font-semibold leading-none tracking-[-0.03em] sm:mt-3 sm:text-[1.9rem]">
         {value}
       </p>
-      <p className={`mt-2 text-xs leading-5 ${hintClass}`}>{hint}</p>
+      <p
+        className={`mt-1.5 text-[10px] leading-4 sm:mt-2 sm:text-xs sm:leading-5 ${hintClass}`}
+      >
+        {hint}
+      </p>
     </div>
   );
 }
@@ -497,20 +504,65 @@ export function AuditLedger({
   onSelectAllFindings,
   onClearAllFindings,
   onAddItem,
+  onRemoveItem,
   scanTelemetry = null,
   sourceNote = null,
 }: AuditLedgerProps) {
   const [filter, setFilter] = useState<LedgerFilter>("all");
   const [expandedItemId, setExpandedItemId] = useState<string | null>(null);
+  const [addLineOpen, setAddLineOpen] = useState(false);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [showStickyBar, setShowStickyBar] = useState(false);
+  const summaryRef = useRef<HTMLElement>(null);
 
-  // Add-line form state
-  const [newDate, setNewDate] = useState("");
+  // Add-line form state (prefilled from the active bill's first line).
+  const [newDate, setNewDate] = useState(
+    () => report.items[0]?.serviceDate ?? "",
+  );
   const [newCpt, setNewCpt] = useState("");
   const [newDescription, setNewDescription] = useState("");
   const [newBilled, setNewBilled] = useState("");
   const [newQuantity, setNewQuantity] = useState("1");
   const [newModifier, setNewModifier] = useState("");
   const [addError, setAddError] = useState<string | null>(null);
+
+  // Show the sticky savings bar only after the KPI cards leave the viewport.
+  useEffect(() => {
+    const element = summaryRef.current;
+    if (!element || typeof IntersectionObserver === "undefined") {
+      return;
+    }
+
+    let observer: IntersectionObserver | null = null;
+
+    const setupObserver = () => {
+      const rawHeaderHeight = getComputedStyle(document.documentElement)
+        .getPropertyValue("--bd-header-height")
+        .trim();
+      const headerHeight = Number.parseFloat(rawHeaderHeight) || 64;
+      observer?.disconnect();
+      observer = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0];
+          if (entry) {
+            setShowStickyBar(!entry.isIntersecting);
+          }
+        },
+        {
+          rootMargin: `-${Math.max(0, Math.round(headerHeight) - 1)}px 0px 0px 0px`,
+          threshold: 0,
+        },
+      );
+      observer.observe(element);
+    };
+
+    setupObserver();
+    window.addEventListener("resize", setupObserver);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", setupObserver);
+    };
+  }, []);
 
   const findingsByLine = new Map<string, AuditFinding[]>();
   for (const finding of report.findings) {
@@ -647,12 +699,26 @@ export function AuditLedger({
 
     onAddItem(newItem);
     setAddError(null);
+    setAddLineOpen(false);
     setFilter("all");
     setExpandedItemId(newItem.id);
     setNewCpt("");
     setNewDescription("");
     setNewBilled("");
     setNewModifier("");
+  };
+
+  const handleOpenAddLine = () => {
+    setNewDate(report.items[0]?.serviceDate ?? newDate);
+    setAddError(null);
+    setAddLineOpen(true);
+  };
+
+  const handleRemoveLine = (itemId: string) => {
+    if (expandedItemId === itemId) {
+      setExpandedItemId(null);
+    }
+    onRemoveItem(itemId);
   };
 
   return (
@@ -715,16 +781,27 @@ export function AuditLedger({
             </span>
           </p>
         </div>
-        <p className="max-w-sm text-xs leading-5 text-ink-muted lg:text-right">
-          Every dollar figure is calculated in integer cents. Benchmarks are
-          illustrative CY 2025 CMS Medicare references.
-        </p>
+        <div className="flex flex-col items-start gap-2 lg:items-end">
+          <p className="max-w-sm text-xs leading-5 text-ink-muted lg:text-right">
+            Every dollar figure is calculated in integer cents. Benchmarks are
+            illustrative CY 2025 CMS Medicare references.
+          </p>
+          <button
+            type="button"
+            onClick={() => setSourcesOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-rule bg-card px-3 py-1.5 text-xs font-semibold text-ink transition hover:border-stamp/40 hover:bg-paper"
+          >
+            <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+            Sources &amp; Math
+          </button>
+        </div>
       </div>
 
       {/* Summary strip */}
       <section
+        ref={summaryRef}
         aria-label="Ledger summary"
-        className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"
+        className="grid auto-rows-fr grid-cols-2 gap-3 lg:grid-cols-4"
       >
         <SummaryCard
           label="Total Billed"
@@ -748,139 +825,156 @@ export function AuditLedger({
           tone="verified"
         />
 
-        <div className="rounded-xl border border-rule bg-card p-4 text-ink sm:p-5">
-          <div className="flex items-start justify-between gap-3">
-            <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-ink-muted">
+        <div className="rounded-xl border border-rule bg-card p-3 text-ink sm:p-5">
+          <div className="flex items-start justify-between gap-2 sm:gap-3">
+            <p className="text-[9px] font-semibold uppercase leading-4 tracking-[0.14em] text-ink-muted sm:text-[10px] sm:tracking-[0.18em]">
               Flagged Findings
             </p>
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-rule bg-paper/70 text-ink-muted">
-              <Flag className="h-4 w-4" aria-hidden="true" />
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-rule bg-paper/70 text-ink-muted sm:h-8 sm:w-8">
+              <Flag className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
             </span>
           </div>
-          <p className="mono-tabular mt-3 text-[1.65rem] font-semibold leading-none tracking-[-0.03em] sm:text-[1.9rem]">
+          <p className="mono-tabular mt-2 text-lg font-semibold leading-none tracking-[-0.03em] sm:mt-3 sm:text-[1.9rem]">
             {selectedFindingCount} / {totalFindings}
           </p>
-          <div className="mt-2.5 flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={onSelectAllFindings}
-              disabled={allFindingsSelected || totalFindings === 0}
-              className="rounded-md border border-rule bg-paper/70 px-2.5 py-1 text-[11px] font-semibold text-ink transition hover:border-stamp/40 hover:bg-card disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              Select all
-            </button>
-            <button
-              type="button"
-              onClick={onClearAllFindings}
-              disabled={noFindingsSelected}
-              className="rounded-md border border-rule bg-paper/70 px-2.5 py-1 text-[11px] font-semibold text-ink transition hover:border-stamp/40 hover:bg-card disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              Clear all
-            </button>
-            <span className="text-[11px] text-ink-muted">
-              selected / total
-            </span>
-          </div>
+          <p className="mt-1.5 text-[10px] leading-4 text-ink-muted sm:mt-2 sm:text-xs sm:leading-5">
+            {selectedFindingCount} of {totalFindings} findings selected
+          </p>
         </div>
       </section>
 
-      {/* Sticky mini-savings bar while auditing */}
+      {/* Sticky mini-savings bar: appears only after the KPI cards scroll away */}
       <div
         style={{ top: "var(--bd-header-height, 68px)" }}
-        className="sticky z-30 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-rule/90 bg-card/95 px-3 py-2.5 shadow-[0_12px_30px_-22px_rgba(20,25,24,0.55)] backdrop-blur-sm sm:flex-nowrap sm:justify-between sm:px-4"
+        className="sticky z-30 h-0"
       >
-        <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5">
-          <p className="flex items-baseline gap-1.5 whitespace-nowrap">
-            <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-ink-muted">
-              Disputed
-            </span>
-            <span className="mono-tabular text-sm font-bold text-stamp">
-              {formatCents(totals.totalFlaggedOverchargeCents)}
-            </span>
-          </p>
-          <span
-            className="hidden h-4 w-px bg-rule sm:block"
-            aria-hidden="true"
-          />
-          <p className="flex items-baseline gap-1.5 whitespace-nowrap">
-            <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-ink-muted">
-              Fair Target
-            </span>
-            <span className="mono-tabular text-sm font-bold text-verified">
-              {formatCents(totals.totalFairTargetCents)}
-            </span>
-          </p>
-          <span
-            className="hidden h-4 w-px bg-rule sm:block"
-            aria-hidden="true"
-          />
-          <p className="whitespace-nowrap text-xs text-ink-muted">
-            <span className="mono-tabular font-semibold text-ink">
-              {selectedFindingCount} / {totalFindings}
-            </span>{" "}
-            findings
-          </p>
-        </div>
+        {showStickyBar ? (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-rule/90 bg-card/95 px-3 py-2.5 shadow-[0_12px_30px_-22px_rgba(20,25,24,0.55)] backdrop-blur-sm sm:flex-nowrap sm:justify-between sm:px-4">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5">
+            <p className="flex items-baseline gap-1.5 whitespace-nowrap">
+              <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-ink-muted">
+                Disputed
+              </span>
+              <span className="mono-tabular text-sm font-bold text-stamp">
+                {formatCents(totals.totalFlaggedOverchargeCents)}
+              </span>
+            </p>
+            <span
+              className="hidden h-4 w-px bg-rule sm:block"
+              aria-hidden="true"
+            />
+            <p className="flex items-baseline gap-1.5 whitespace-nowrap">
+              <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-ink-muted">
+                Fair Target
+              </span>
+              <span className="mono-tabular text-sm font-bold text-verified">
+                {formatCents(totals.totalFairTargetCents)}
+              </span>
+            </p>
+            <span
+              className="hidden h-4 w-px bg-rule sm:block"
+              aria-hidden="true"
+            />
+            <p className="whitespace-nowrap text-xs text-ink-muted">
+              <span className="mono-tabular font-semibold text-ink">
+                {selectedFindingCount} / {totalFindings}
+              </span>{" "}
+              findings
+            </p>
+          </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            const target = document.getElementById("action-kit");
-            if (target) {
-              target.scrollIntoView({ behavior: "smooth", block: "start" });
-            }
-          }}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-stamp/30 bg-stamp-soft px-3 py-1.5 text-xs font-semibold text-stamp transition hover:border-stamp/50 hover:bg-stamp-soft/70"
-        >
-          Jump to Action Kit <span aria-hidden="true">↓</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => {
+              const target = document.getElementById("action-kit");
+              if (target) {
+                target.scrollIntoView({ behavior: "smooth", block: "start" });
+              }
+            }}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-stamp/30 bg-stamp-soft px-3 py-1.5 text-xs font-semibold text-stamp transition hover:border-stamp/50 hover:bg-stamp-soft/70"
+          >
+            Jump to Action Kit <span aria-hidden="true">↓</span>
+          </button>
+        </div>
+        ) : null}
       </div>
 
       {/* Receipt card */}
       <section className="overflow-hidden rounded-2xl border border-rule bg-card shadow-[0_20px_55px_-38px_rgba(20,25,24,0.45)]">
-        <div className="flex flex-col gap-4 border-b border-rule bg-paper/45 px-4 py-4 sm:px-5 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <h2 className="font-serif text-2xl font-medium tracking-[-0.02em] text-ink">
-              Itemized receipt
-            </h2>
-            <p className="mt-1 max-w-xl text-xs leading-5 text-ink-muted">
-              Click any row to open the red-pen detail. Use a row checkbox to
-              select or deselect every finding on that line.
-            </p>
+        <div className="border-b border-rule bg-paper/45 px-4 py-3.5 sm:px-5">
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div>
+              <h2 className="font-serif text-2xl font-medium tracking-[-0.02em] text-ink">
+                Itemized receipt
+              </h2>
+              <p className="mt-1 max-w-xl text-xs leading-5 text-ink-muted">
+                Click any row to open the red-pen detail. Use a row checkbox to
+                select or deselect every finding on that line.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={onSelectAllFindings}
+                disabled={allFindingsSelected || totalFindings === 0}
+                className="rounded-md border border-rule bg-card px-2.5 py-1.5 text-[11px] font-semibold text-ink transition hover:border-stamp/40 hover:bg-paper disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Select all
+              </button>
+              <button
+                type="button"
+                onClick={onClearAllFindings}
+                disabled={noFindingsSelected}
+                className="rounded-md border border-rule bg-card px-2.5 py-1.5 text-[11px] font-semibold text-ink transition hover:border-stamp/40 hover:bg-paper disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Clear all
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenAddLine}
+                className="inline-flex items-center gap-1.5 rounded-md border border-stamp/30 bg-stamp-soft px-2.5 py-1.5 text-xs font-semibold text-stamp transition hover:border-stamp/50 hover:bg-stamp-soft/70"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                Add Line
+              </button>
+            </div>
           </div>
 
-          <div
-            role="group"
-            aria-label="Filter line items"
-            className="flex flex-wrap gap-1.5"
-          >
-            {FILTER_ORDER.map((filterKey) => {
-              const isActive = filter === filterKey;
-              return (
-                <button
-                  key={filterKey}
-                  type="button"
-                  aria-pressed={isActive}
-                  onClick={() => setFilter(filterKey)}
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
-                    isActive
-                      ? "border-ink bg-ink text-card"
-                      : "border-rule bg-card text-ink-muted hover:border-stamp/35 hover:text-ink"
-                  }`}
-                >
-                  {FILTER_LABELS[filterKey]}
-                  <span
-                    className={`mono-tabular rounded-full px-1.5 py-0.5 text-[10px] leading-none ${
+          <div className="mt-3 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <div
+              role="group"
+              aria-label="Filter line items"
+              className="flex w-max min-w-full flex-nowrap items-center gap-1.5"
+            >
+              {FILTER_ORDER.map((filterKey) => {
+                const isActive = filter === filterKey;
+                return (
+                  <button
+                    key={filterKey}
+                    type="button"
+                    aria-pressed={isActive}
+                    onClick={() => setFilter(filterKey)}
+                    className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition ${
                       isActive
-                        ? "bg-card/15 text-card"
-                        : "bg-paper text-ink-muted"
+                        ? "border-ink bg-ink text-card"
+                        : "border-rule bg-card text-ink-muted hover:border-stamp/35 hover:text-ink"
                     }`}
                   >
-                    {filterCounts[filterKey]}
-                  </span>
-                </button>
-              );
-            })}
+                    {FILTER_LABELS[filterKey]}
+                    <span
+                      className={`mono-tabular rounded-full px-1.5 py-0.5 text-[10px] leading-none ${
+                        isActive
+                          ? "bg-card/15 text-card"
+                          : "bg-paper text-ink-muted"
+                      }`}
+                    >
+                      {filterCounts[filterKey]}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
 
@@ -908,7 +1002,7 @@ export function AuditLedger({
           <>
             {/* Desktop ruled-paper table */}
             <div className="hidden overflow-x-auto lg:block">
-              <table className="w-full min-w-[1040px] border-collapse text-left">
+              <table className="w-full min-w-[1080px] border-collapse text-left">
                 <thead>
                   <tr className="border-b border-rule bg-paper/30 text-[10px] uppercase tracking-[0.16em] text-ink-muted">
                     <th scope="col" className="w-10 px-3 py-3 font-semibold">
@@ -946,6 +1040,9 @@ export function AuditLedger({
                       className="px-3 py-3 text-right font-semibold"
                     >
                       Flags
+                    </th>
+                    <th scope="col" className="w-9 px-2 py-3">
+                      <span className="sr-only">Remove line</span>
                     </th>
                     <th scope="col" className="w-9 px-2 py-3">
                       <span className="sr-only">Expand details</span>
@@ -1064,6 +1161,20 @@ export function AuditLedger({
                             </div>
                           </td>
                           <td className="px-2 py-3.5 text-right">
+                            <button
+                              type="button"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                handleRemoveLine(item.id);
+                              }}
+                              aria-label={`Remove ${item.cptCode} — ${item.description}`}
+                              title="Remove line"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-ink-muted transition hover:border-stamp/25 hover:bg-stamp-soft hover:text-stamp focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stamp/35"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </td>
+                          <td className="px-2 py-3.5 text-right">
                             <ChevronDown
                               className={`ml-auto h-4 w-4 text-ink-muted transition-transform ${
                                 isExpanded ? "rotate-180" : ""
@@ -1075,7 +1186,7 @@ export function AuditLedger({
 
                         {isExpanded ? (
                           <tr className="border-b border-rule bg-paper/35">
-                            <td colSpan={9} className="px-4 pb-5 pt-2 sm:px-5">
+                            <td colSpan={10} className="px-4 pb-5 pt-2 sm:px-5">
                               <RedPenDetailPanel
                                 item={item}
                                 findings={findings}
@@ -1201,22 +1312,33 @@ export function AuditLedger({
                         </div>
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => toggleExpanded(item.id)}
-                        aria-label={
-                          isExpanded ? "Collapse details" : "Expand details"
-                        }
-                        aria-expanded={isExpanded}
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-rule bg-paper/60 text-ink-muted transition hover:border-stamp/35 hover:text-ink"
-                      >
-                        <ChevronDown
-                          className={`h-4 w-4 transition-transform ${
-                            isExpanded ? "rotate-180" : ""
-                          }`}
-                          aria-hidden="true"
-                        />
-                      </button>
+                      <div className="flex shrink-0 flex-col gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveLine(item.id)}
+                          aria-label={`Remove ${item.cptCode} — ${item.description}`}
+                          title="Remove line"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-rule bg-paper/60 text-ink-muted transition hover:border-stamp/25 hover:bg-stamp-soft hover:text-stamp"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleExpanded(item.id)}
+                          aria-label={
+                            isExpanded ? "Collapse details" : "Expand details"
+                          }
+                          aria-expanded={isExpanded}
+                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-rule bg-paper/60 text-ink-muted transition hover:border-stamp/35 hover:text-ink"
+                        >
+                          <ChevronDown
+                            className={`h-4 w-4 transition-transform ${
+                              isExpanded ? "rotate-180" : ""
+                            }`}
+                            aria-hidden="true"
+                          />
+                        </button>
+                      </div>
                     </div>
 
                     {isExpanded ? (
@@ -1237,36 +1359,17 @@ export function AuditLedger({
         )}
       </section>
 
-      {/* Benchmark Sources & Methodology */}
-      <details className="group rounded-2xl border border-rule bg-card shadow-[0_18px_45px_-36px_rgba(20,25,24,0.45)]">
-        <summary className="flex cursor-pointer list-none items-start justify-between gap-4 px-4 py-4 [&::-webkit-details-marker]:hidden sm:px-5 sm:py-5">
-          <div className="flex items-start gap-3">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-rule bg-paper/70 text-ink-muted">
-              <BookOpen className="h-4 w-4" aria-hidden="true" />
-            </span>
-            <div>
-              <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-stamp">
-                Methodology
-              </p>
-              <h2 className="mt-1 font-serif text-2xl font-medium tracking-[-0.02em] text-ink">
-                Benchmark Sources &amp; Methodology
-              </h2>
-              <p className="mt-1 max-w-3xl text-xs leading-5 text-ink-muted">
-                How illustrative CMS benchmarks, NCCI edits, RAND
-                commercial-pricing context, and No Surprises Act protections
-                shape each finding.
-              </p>
-            </div>
-          </div>
-          <ChevronDown
-            className="mt-1 h-5 w-5 shrink-0 text-ink-muted transition group-open:rotate-180"
-            aria-hidden="true"
-          />
-        </summary>
-
-        <div className="border-t border-rule px-4 pb-5 pt-4 sm:px-5 sm:pb-6">
+      {/* Benchmark Sources & Methodology modal */}
+      <Modal
+        open={sourcesOpen}
+        onClose={() => setSourcesOpen(false)}
+        title="Benchmark Sources & Methodology"
+        subtitle="Illustrative CMS benchmarks, NCCI edits, RAND commercial-pricing context, and No Surprises Act protections."
+        size="lg"
+      >
+        <div className="space-y-4">
           {sourceNote ? (
-            <div className="mb-4 rounded-xl border border-stamp/20 bg-stamp-soft/35 p-4">
+            <div className="rounded-xl border border-stamp/20 bg-stamp-soft/35 p-4">
               <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-stamp">
                 About this sample
               </p>
@@ -1337,7 +1440,7 @@ export function AuditLedger({
             </div>
           </div>
 
-          <div className="mt-4 grid gap-3 lg:grid-cols-2">
+          <div className="grid gap-3 md:grid-cols-2">
             {BENCHMARK_SOURCES.map((source) => (
               <article
                 key={source.id}
@@ -1373,34 +1476,23 @@ export function AuditLedger({
             ))}
           </div>
 
-          <p className="mt-4 rounded-lg border border-rule bg-paper/45 px-3 py-2.5 text-[11px] leading-5 text-ink-muted">
+          <p className="rounded-lg border border-rule bg-paper/45 px-3 py-2.5 text-[11px] leading-5 text-ink-muted">
             {BENCHMARK_DISCLAIMER}
           </p>
         </div>
-      </details>
+      </Modal>
 
-      {/* Add line item */}
-      <section className="rounded-2xl border border-rule bg-card p-4 shadow-[0_18px_45px_-36px_rgba(20,25,24,0.45)] sm:p-6">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <p className="inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.2em] text-stamp">
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              Add line item
-            </p>
-            <h2 className="mt-1 font-serif text-2xl font-medium tracking-[-0.02em] text-ink">
-              Enter a line from a paper bill
-            </h2>
-          </div>
-          <p className="max-w-md text-xs leading-5 text-ink-muted sm:text-right">
-            The new line is appended as a real{" "}
-            <span className="mono-tabular">BillLineItem</span> and the entire
-            audit re-runs immediately.
-          </p>
-        </div>
-
-        <form onSubmit={handleAddLine} className="mt-5" noValidate>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-12">
-            <div className="lg:col-span-2">
+      {/* Add Line Item modal */}
+      <Modal
+        open={addLineOpen}
+        onClose={() => setAddLineOpen(false)}
+        title="Add Line Item"
+        subtitle="Add a charge from a paper bill. The audit re-runs as soon as you add it."
+        size="md"
+      >
+        <form onSubmit={handleAddLine} noValidate>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-6">
+            <div className="col-span-1 sm:col-span-3">
               <label
                 htmlFor="add-line-date"
                 className="mb-1.5 block text-xs font-semibold text-ink"
@@ -1419,7 +1511,7 @@ export function AuditLedger({
               />
             </div>
 
-            <div className="lg:col-span-2">
+            <div className="col-span-1 sm:col-span-3">
               <label
                 htmlFor="add-line-cpt"
                 className="mb-1.5 block text-xs font-semibold text-ink"
@@ -1442,7 +1534,7 @@ export function AuditLedger({
               />
             </div>
 
-            <div className="lg:col-span-4">
+            <div className="col-span-2 sm:col-span-6">
               <label
                 htmlFor="add-line-description"
                 className="mb-1.5 block text-xs font-semibold text-ink"
@@ -1462,7 +1554,7 @@ export function AuditLedger({
               />
             </div>
 
-            <div className="lg:col-span-2">
+            <div className="col-span-1 sm:col-span-2">
               <label
                 htmlFor="add-line-billed"
                 className="mb-1.5 block text-xs font-semibold text-ink"
@@ -1491,7 +1583,7 @@ export function AuditLedger({
               </div>
             </div>
 
-            <div className="lg:col-span-1">
+            <div className="col-span-1 sm:col-span-1">
               <label
                 htmlFor="add-line-quantity"
                 className="mb-1.5 block text-xs font-semibold text-ink"
@@ -1512,7 +1604,7 @@ export function AuditLedger({
               />
             </div>
 
-            <div className="lg:col-span-1">
+            <div className="col-span-2 sm:col-span-3">
               <label
                 htmlFor="add-line-modifier"
                 className="mb-1.5 block text-xs font-semibold text-ink"
@@ -1549,21 +1641,30 @@ export function AuditLedger({
             </div>
           ) : null}
 
-          <div className="mt-4 flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="mt-4 flex flex-col-reverse gap-3 border-t border-rule pt-4 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-xs leading-5 text-ink-muted">
-              Amounts are rounded to exact integer cents. A blank description
-              falls back to the CPT code.
+              Amounts are rounded to exact cents. A blank description uses the
+              CPT code.
             </p>
-            <button
-              type="submit"
-              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border border-stamp bg-stamp px-4 py-2.5 text-sm font-semibold text-white shadow-[0_10px_24px_-16px_rgba(200,55,45,0.9)] transition hover:bg-stamp/90"
-            >
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              Add line & re-audit
-            </button>
+            <div className="flex shrink-0 justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setAddLineOpen(false)}
+                className="rounded-lg border border-rule bg-card px-3.5 py-2.5 text-sm font-semibold text-ink transition hover:border-stamp/40 hover:bg-paper"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="inline-flex items-center justify-center gap-2 rounded-lg border border-stamp bg-stamp px-4 py-2.5 text-sm font-semibold text-white shadow-[0_10px_24px_-16px_rgba(200,55,45,0.9)] transition hover:bg-stamp/90"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                Add line &amp; re-audit
+              </button>
+            </div>
           </div>
         </form>
-      </section>
+      </Modal>
     </div>
   );
 }

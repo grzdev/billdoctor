@@ -1,9 +1,14 @@
 import { useEffect, useRef } from "react";
 import { Plus, ShieldCheck } from "lucide-react";
+import { shortModelName } from "../lib/fireworksClient";
 
 interface HeaderProps {
   hasAudit: boolean;
   onNewBill: () => void;
+  onBrandClick: () => void;
+  fireworksConnected: boolean;
+  fireworksModel: string;
+  onOpenAiBoost: () => void;
 }
 
 export function BrandStamp({
@@ -53,7 +58,14 @@ export function BrandStamp({
   );
 }
 
-export function Header({ hasAudit, onNewBill }: HeaderProps) {
+export function Header({
+  hasAudit,
+  onNewBill,
+  onBrandClick,
+  fireworksConnected,
+  fireworksModel,
+  onOpenAiBoost,
+}: HeaderProps) {
   const headerRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -88,38 +100,82 @@ export function Header({ hasAudit, onNewBill }: HeaderProps) {
       ref={headerRef}
       className="sticky top-0 z-40 border-b border-rule/90 bg-paper/95 backdrop-blur-sm print:hidden"
     >
-      <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 sm:px-6 lg:px-8">
-        <div className="flex items-center gap-3">
-          <BrandStamp className="h-11 w-11 shrink-0" />
-          <div>
-            <div className="flex items-baseline gap-2">
-              <span className="font-serif text-2xl font-semibold leading-none tracking-[-0.03em] text-ink">
+      <div className="mx-auto flex max-w-7xl items-center justify-between gap-1.5 px-3 py-2 sm:gap-3 sm:px-6 sm:py-3 lg:px-8">
+        <button
+          type="button"
+          onClick={onBrandClick}
+          aria-label="BillDoctor — return to landing screen"
+          className="flex min-w-0 shrink items-center gap-1.5 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-stamp/40 sm:gap-2.5"
+        >
+          <BrandStamp className="h-7 w-7 shrink-0 sm:h-10 sm:w-10" />
+          <span className="min-w-0">
+            <span className="flex items-baseline gap-2">
+              <span className="whitespace-nowrap font-serif text-[17px] font-semibold leading-none tracking-[-0.03em] text-ink sm:text-2xl">
                 BillDoctor
               </span>
               <span className="hidden text-[10px] font-semibold uppercase tracking-[0.22em] text-stamp sm:inline">
                 Red-Pen Audit
               </span>
-            </div>
-            <p className="mt-1 hidden max-w-md font-serif text-sm italic leading-snug text-ink-muted sm:block">
+            </span>
+            <span className="mt-1 hidden max-w-md font-serif text-sm italic leading-snug text-ink-muted lg:block">
               Hospital bills are written in code. Read yours in red ink.
-            </p>
-          </div>
-        </div>
+            </span>
+          </span>
+        </button>
 
-        <div className="ml-auto flex items-center gap-2 sm:gap-3">
-          <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-verified/25 bg-verified-soft px-2.5 py-1.5 text-[11px] font-semibold text-verified sm:px-3 sm:text-xs">
-            <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            100% Local in Browser
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <button
+            type="button"
+            onClick={onOpenAiBoost}
+            aria-haspopup="dialog"
+            aria-label={
+              fireworksConnected
+                ? `Open AI Boost settings — live with ${shortModelName(fireworksModel)}`
+                : "Open Fireworks AI Boost settings — local mode"
+            }
+            className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-1.5 py-1 text-[10px] font-semibold sm:gap-1.5 sm:px-2.5 sm:py-1.5 sm:text-[11px] ${
+              fireworksConnected
+                ? "border-verified/30 bg-verified-soft text-verified hover:border-verified/50"
+                : "border-amber/30 bg-amber-soft text-amber hover:border-amber/50"
+            }`}
+          >
+            <span aria-hidden="true" className="text-[11px] leading-none">
+              ✦
+            </span>
+            <span>AI Boost · {fireworksConnected ? "Live" : "Local"}</span>
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                fireworksConnected ? "bg-verified" : "bg-amber"
+              }`}
+              style={{ width: 6, height: 6 }}
+              aria-hidden="true"
+            />
+            {fireworksConnected ? (
+              <span className="mono-tabular hidden max-w-[11rem] truncate text-[10px] font-medium text-verified/85 lg:inline">
+                · {shortModelName(fireworksModel)}
+              </span>
+            ) : null}
+          </button>
+
+          <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-verified/25 bg-verified-soft px-1.5 py-1 text-[10px] font-semibold text-verified sm:gap-1.5 sm:px-3 sm:py-1.5 sm:text-xs">
+            <ShieldCheck
+              className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5"
+              aria-hidden="true"
+            />
+            <span className="sm:hidden">100% Local</span>
+            <span className="hidden sm:inline">100% Local in Browser</span>
           </span>
 
           {hasAudit ? (
             <button
               type="button"
               onClick={onNewBill}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-ink bg-ink px-3 py-2 text-xs font-semibold text-card transition hover:bg-ink/90 sm:text-sm"
+              aria-label="New Bill"
+              title="New Bill"
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-ink bg-ink text-xs font-semibold text-card transition hover:bg-ink/90 sm:h-auto sm:w-auto sm:px-3 sm:py-2 sm:text-sm"
             >
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              New Bill
+              <Plus className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
+              <span className="hidden sm:inline">New Bill</span>
             </button>
           ) : null}
         </div>

@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Building2,
   Check,
+  ChevronDown,
   ClipboardPaste,
   Download,
   FileText,
@@ -46,6 +47,7 @@ interface IntakeDeskProps {
   onAudit: (input: AuditBillInput, options?: AuditLaunchOptions) => void;
   fireworksApiKey: string;
   fireworksModel: string;
+  compact?: boolean;
 }
 
 type IntakeTab = "samples" | "upload" | "paste";
@@ -122,24 +124,28 @@ const STEPS = [
 const TABS: Array<{
   id: IntakeTab;
   label: string;
+  shortLabel: string;
   hint: string;
   icon: typeof ReceiptText;
 }> = [
   {
     id: "samples",
     label: "Sample Bills",
+    shortLabel: "Samples",
     hint: "1-click instant load",
     icon: ReceiptText,
   },
   {
     id: "upload",
     label: "Upload Real File",
+    shortLabel: "Upload",
     hint: "PDF · CSV · TSV · TXT",
     icon: UploadCloud,
   },
   {
     id: "paste",
     label: "Paste Itemized Bill",
+    shortLabel: "Paste",
     hint: "Raw text or PDF copy",
     icon: ClipboardPaste,
   },
@@ -200,6 +206,7 @@ export function IntakeDesk({
   onAudit,
   fireworksApiKey,
   fireworksModel,
+  compact = false,
 }: IntakeDeskProps) {
   const [activeTab, setActiveTab] = useState<IntakeTab>("samples");
   const fireworksConnected = fireworksApiKey.trim().length > 0;
@@ -284,8 +291,8 @@ export function IntakeDesk({
           {
             billTitle: `Uploaded Bill — ${file.name}`,
             facilityName: "Uploaded Statement",
-            isEmergency: false,
-            facilityInNetwork: true,
+            isEmergency,
+            facilityInNetwork,
             items,
           },
           {
@@ -348,8 +355,8 @@ export function IntakeDesk({
         {
           billTitle: `Uploaded Bill — ${file.name}`,
           facilityName: "Uploaded Statement",
-          isEmergency: false,
-          facilityInNetwork: true,
+          isEmergency,
+          facilityInNetwork,
           items,
         },
         {
@@ -412,8 +419,8 @@ export function IntakeDesk({
         {
           billTitle: `Uploaded Bill — ${pendingScan.fileName}`,
           facilityName: "Uploaded Statement",
-          isEmergency: false,
-          facilityInNetwork: true,
+          isEmergency,
+          facilityInNetwork,
           items: result.items,
         },
         {
@@ -463,8 +470,8 @@ export function IntakeDesk({
       {
         billTitle: `Uploaded Bill — ${pendingScan.fileName}`,
         facilityName: "Uploaded Statement",
-        isEmergency: false,
-        facilityInNetwork: true,
+        isEmergency,
+        facilityInNetwork,
         items,
       },
       {
@@ -609,56 +616,117 @@ export function IntakeDesk({
     }
   };
 
-  return (
-    <div className="mx-auto max-w-7xl px-4 pb-16 pt-9 sm:px-6 sm:pt-12 lg:px-8">
-      {/* Editorial hero */}
-      <section className="max-w-4xl">
-        <p className="inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.24em] text-stamp">
-          <span className="h-px w-8 bg-stamp" aria-hidden="true" />
-          The Red-Pen Ledger
-        </p>
-        <h1 className="mt-5 font-serif text-[2.65rem] leading-[0.96] tracking-[-0.04em] text-ink sm:text-6xl lg:text-[4.75rem]">
-          Find the overcharges hiding in your hospital bill.
-        </h1>
-        <p className="mt-6 max-w-3xl text-base leading-7 text-ink-muted sm:text-lg sm:leading-8">
-          Drop in an itemized bill and BillDoctor checks every line for
-          duplicates, unbundling, upcoding, No Surprises Act violations, and
-          extreme markups against illustrative CMS Medicare benchmarks — without
-          your data leaving this browser.
-        </p>
-      </section>
+  const nsaContextPanel = (
+    <div className="rounded-xl border border-rule bg-paper/50 p-4">
+      <div className="flex items-start gap-2.5">
+        <ShieldAlert
+          className="mt-0.5 h-4 w-4 shrink-0 text-stamp"
+          aria-hidden="true"
+        />
+        <div>
+          <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-ink-muted">
+            No Surprises Act context
+          </p>
+          <p className="mt-0.5 text-xs leading-5 text-ink-muted">
+            Applied to out-of-network lines flagged as emergency or ancillary
+            care at an in-network facility.
+          </p>
+        </div>
+      </div>
 
-      {/* Three-step visual strip */}
-      <ol className="mt-10 grid gap-3 md:grid-cols-3">
-        {STEPS.map((step, index) => (
-          <li
-            key={step.title}
-            className="rounded-xl border border-rule bg-card/75 p-4 shadow-[0_1px_0_rgba(20,25,24,0.03)] sm:p-5"
+      <div className="mt-3 flex flex-wrap gap-x-6 gap-y-3">
+        <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-medium text-ink">
+          <input
+            type="checkbox"
+            checked={isEmergency}
+            onChange={(event) => setIsEmergency(event.target.checked)}
+            className="h-4 w-4 rounded border-rule accent-stamp"
+          />
+          Emergency visit
+        </label>
+        <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-medium text-ink">
+          <input
+            type="checkbox"
+            checked={facilityInNetwork}
+            onChange={(event) => setFacilityInNetwork(event.target.checked)}
+            className="h-4 w-4 rounded border-rule accent-stamp"
+          />
+          Facility in-network
+        </label>
+      </div>
+    </div>
+  );
+
+  return (
+    <div
+      className={
+        compact
+          ? ""
+          : "mx-auto max-w-7xl px-4 pb-14 pt-4 sm:px-6 sm:pt-6 lg:px-8"
+      }
+    >
+      {!compact ? (
+        <>
+          {/* Editorial hero */}
+          <section className="max-w-4xl">
+            <p className="inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.24em] text-stamp">
+              <span className="h-px w-8 bg-stamp" aria-hidden="true" />
+              The Red-Pen Ledger
+            </p>
+            <h1 className="mt-2 font-serif text-[2.25rem] leading-[1.12] tracking-[-0.04em] text-ink sm:text-[2.75rem] sm:leading-[1.12] lg:text-[3.15rem] xl:text-[3.5rem]">
+              Find the overcharges hiding in your hospital bill.
+            </h1>
+            <p className="mt-2.5 max-w-3xl text-sm leading-6 text-ink-muted sm:text-[15px] sm:leading-6">
+              Drop in an itemized bill and BillDoctor checks every line for
+              duplicates, unbundling, upcoding, No Surprises Act violations, and
+              extreme markups against illustrative CMS Medicare benchmarks —
+              without your data leaving this browser.
+            </p>
+          </section>
+
+          {/* Compact 1-row workflow pill strip */}
+          <ol
+            aria-label="How BillDoctor works"
+            className="mt-3 flex flex-wrap items-center gap-1.5"
           >
-            <div className="flex items-start gap-3">
-              <span className="mono-tabular flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-stamp/25 bg-stamp-soft text-sm font-semibold text-stamp">
-                {index + 1}
-              </span>
-              <div>
-                <h2 className="font-serif text-lg font-medium leading-tight text-ink">
+            {STEPS.map((step, index) => (
+              <li key={step.title} className="flex items-center gap-1.5">
+                <span
+                  title={step.body}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-rule bg-card/80 px-2.5 py-1.5 text-[11px] font-medium text-ink shadow-[0_1px_0_rgba(20,25,24,0.03)] sm:px-3 sm:text-xs"
+                >
+                  <span className="mono-tabular flex h-4 w-4 items-center justify-center rounded-full bg-stamp-soft text-[9px] font-semibold text-stamp">
+                    {index + 1}
+                  </span>
                   {step.title}
-                </h2>
-                <p className="mt-1.5 text-sm leading-6 text-ink-muted">
-                  {step.body}
-                </p>
-              </div>
-            </div>
-          </li>
-        ))}
-      </ol>
+                </span>
+                {index < STEPS.length - 1 ? (
+                  <span
+                    className="text-xs text-ink-muted/60"
+                    aria-hidden="true"
+                  >
+                    →
+                  </span>
+                ) : null}
+              </li>
+            ))}
+          </ol>
+        </>
+      ) : null}
 
       {/* Intake panel */}
-      <section className="mt-10 overflow-hidden rounded-2xl border border-rule bg-card shadow-[0_24px_60px_-38px_rgba(20,25,24,0.45)]">
-        <div className="border-b border-rule bg-paper/70 p-2.5 sm:p-3">
+      <section
+        className={
+          compact
+            ? "overflow-hidden rounded-xl border border-rule bg-card"
+            : "mt-3 overflow-hidden rounded-2xl border border-rule bg-card shadow-[0_24px_60px_-38px_rgba(20,25,24,0.45)]"
+        }
+      >
+        <div className="border-b border-rule bg-paper/55 px-2.5 py-2 sm:px-3">
           <div
             role="tablist"
             aria-label="Bill intake methods"
-            className="grid gap-1.5 sm:grid-cols-3"
+            className="grid grid-cols-3 gap-1 rounded-lg border border-rule bg-paper/80 p-1"
           >
             {TABS.map((tab) => {
               const Icon = tab.icon;
@@ -671,37 +739,23 @@ export function IntakeDesk({
                   role="tab"
                   aria-selected={isActive}
                   aria-controls={`intake-panel-${tab.id}`}
+                  title={tab.hint}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`group flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-stamp/40 focus-visible:ring-offset-2 focus-visible:ring-offset-paper ${
+                  className={`inline-flex min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-2 text-xs font-semibold outline-none focus-visible:ring-2 focus-visible:ring-stamp/40 sm:gap-2 sm:px-2.5 sm:text-[13px] ${
                     isActive
-                      ? "border-ink bg-ink text-white shadow-sm"
-                      : "border-transparent bg-transparent text-ink hover:border-rule hover:bg-card"
+                      ? "border-rule bg-card text-ink shadow-sm"
+                      : "border-transparent bg-transparent text-ink-muted hover:bg-card/55 hover:text-ink"
                   }`}
                 >
-                  <span
-                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md border ${
-                      isActive
-                        ? "border-white/20 bg-white/10 text-white"
-                        : "border-rule bg-card text-stamp group-hover:border-stamp/30"
+                  <Icon
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      isActive ? "text-stamp" : "text-ink-muted"
                     }`}
-                  >
-                    <Icon className="h-4 w-4" aria-hidden="true" />
-                  </span>
-                  <span className="min-w-0">
-                    <span
-                      className={`block whitespace-nowrap text-[13px] font-semibold leading-tight ${
-                        isActive ? "text-white" : "text-ink"
-                      }`}
-                    >
-                      {tab.label}
-                    </span>
-                    <span
-                      className={`mt-0.5 block whitespace-nowrap text-[10.5px] leading-tight ${
-                        isActive ? "text-white/70" : "text-ink-muted"
-                      }`}
-                    >
-                      {tab.hint}
-                    </span>
+                    aria-hidden="true"
+                  />
+                  <span className="whitespace-nowrap">
+                    <span className="sm:hidden">{tab.shortLabel}</span>
+                    <span className="hidden sm:inline">{tab.label}</span>
                   </span>
                 </button>
               );
@@ -709,7 +763,7 @@ export function IntakeDesk({
           </div>
         </div>
 
-        <div className="p-4 sm:p-6 lg:p-8">
+        <div className="p-4 sm:p-5 lg:p-6">
           {/* a) Sample bills */}
           {activeTab === "samples" ? (
             <div
@@ -732,7 +786,7 @@ export function IntakeDesk({
                 </span>
               </div>
 
-              <div className="mt-6 grid gap-4 lg:grid-cols-3">
+              <div className="mt-4 grid gap-4 lg:grid-cols-3">
                 {SAMPLE_BILLS.map((bill, index) => {
                   const Icon = SAMPLE_ICONS[index] ?? ReceiptText;
                   const flaggedFindingCount =
@@ -742,7 +796,7 @@ export function IntakeDesk({
                       key={bill.id}
                       type="button"
                       onClick={() => handleLoadSample(bill)}
-                      className="group flex h-full flex-col rounded-2xl border border-rule bg-paper/45 p-4 text-left transition duration-200 hover:-translate-y-0.5 hover:border-stamp/45 hover:bg-card hover:shadow-[0_16px_32px_-24px_rgba(20,25,24,0.6)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stamp/40"
+                      className="group flex h-full flex-col rounded-2xl border border-rule bg-paper/45 p-3.5 text-left transition duration-200 hover:-translate-y-0.5 hover:border-stamp/45 hover:bg-card hover:shadow-[0_16px_32px_-24px_rgba(20,25,24,0.6)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stamp/40"
                     >
                       <div className="flex items-center justify-between gap-2 border-b border-dashed border-rule pb-2.5">
                         <span className="mono-tabular text-[10.5px] font-medium uppercase tracking-[0.18em] text-stamp">
@@ -753,7 +807,7 @@ export function IntakeDesk({
                         </span>
                       </div>
 
-                      <div className="mt-3 flex items-start gap-2.5">
+                      <div className="mt-2.5 flex items-start gap-2.5">
                         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-rule bg-card text-ink">
                           <Icon className="h-4 w-4" aria-hidden="true" />
                         </span>
@@ -771,7 +825,7 @@ export function IntakeDesk({
                         </div>
                       </div>
 
-                      <div className="mt-3 flex items-end justify-between gap-3">
+                      <div className="mt-2.5 flex items-end justify-between gap-3">
                         <div>
                           <p className="text-[9.5px] font-semibold uppercase tracking-[0.18em] text-ink-muted">
                             Total billed
@@ -792,18 +846,21 @@ export function IntakeDesk({
                         </div>
                       </div>
 
-                      <p className="mt-3 line-clamp-2 text-[13px] leading-5 text-ink-muted">
+                      <p className="mt-2.5 line-clamp-2 text-[13px] leading-5 text-ink-muted">
                         {bill.patientScenario}
                       </p>
 
-                      <p className="mt-2.5 line-clamp-2 border-t border-dashed border-rule/80 pt-2.5 text-[10.5px] leading-4 text-ink-muted">
+                      <p
+                        title={bill.sourceNote}
+                        className="mt-1.5 line-clamp-1 border-t border-dashed border-rule/70 pt-2 text-[10px] leading-4 text-ink-muted/85"
+                      >
                         <span className="font-semibold uppercase tracking-[0.1em]">
                           Source
                         </span>{" "}
                         {bill.sourceNote}
                       </p>
 
-                      <div className="mt-auto flex items-center justify-between border-t border-rule pt-3 text-xs font-semibold text-stamp">
+                      <div className="mt-auto flex items-center justify-between border-t border-rule pt-2.5 text-xs font-semibold text-stamp">
                         <span>Open audit ledger</span>
                         <ArrowRight
                           className="h-3.5 w-3.5 transition group-hover:translate-x-0.5"
@@ -829,228 +886,220 @@ export function IntakeDesk({
               id="intake-panel-upload"
               role="tabpanel"
               aria-labelledby="intake-tab-upload"
-              className="grid gap-6 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,0.7fr)]"
+              className="space-y-4"
             >
-              <div>
-                <div
-                  onDragEnter={handleDragOver}
-                  onDragOver={handleDragOver}
-                  onDragLeave={() => setIsDragging(false)}
-                  onDrop={handleDrop}
-                  className={`flex min-h-[19rem] flex-col items-center justify-center rounded-2xl border-2 border-dashed px-5 py-8 text-center transition sm:px-8 ${
+              <div
+                onDragEnter={handleDragOver}
+                onDragOver={handleDragOver}
+                onDragLeave={() => setIsDragging(false)}
+                onDrop={handleDrop}
+                className={`flex min-h-[13rem] flex-col items-center justify-center rounded-2xl border-2 border-dashed px-5 py-6 text-center transition sm:px-8 ${
+                  isDragging
+                    ? "border-stamp bg-stamp-soft/70"
+                    : "border-rule bg-paper/40 hover:border-stamp/40"
+                }`}
+              >
+                <span
+                  className={`flex h-12 w-12 items-center justify-center rounded-2xl border transition ${
                     isDragging
-                      ? "border-stamp bg-stamp-soft/70"
-                      : "border-rule bg-paper/40 hover:border-stamp/40"
+                      ? "border-stamp/30 bg-card text-stamp"
+                      : "border-rule bg-card text-ink-muted"
                   }`}
                 >
-                  <span
-                    className={`flex h-14 w-14 items-center justify-center rounded-2xl border transition ${
-                      isDragging
-                        ? "border-stamp/30 bg-card text-stamp"
-                        : "border-rule bg-card text-ink-muted"
-                    }`}
+                  {isBusy ? (
+                    <LoaderCircle
+                      className="h-5 w-5 animate-spin text-stamp"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <UploadCloud className="h-5 w-5" aria-hidden="true" />
+                  )}
+                </span>
+
+                <h2 className="mt-3 font-serif text-2xl font-medium tracking-[-0.02em] text-ink">
+                  {isDragging
+                    ? "Drop the bill right here"
+                    : "Drop your itemized bill here"}
+                </h2>
+                <p className="mt-1.5 max-w-md text-sm leading-6 text-ink-muted">
+                  PDF with selectable text, CSV, TSV, or TXT. Parsing happens
+                  entirely in this browser tab — nothing is uploaded.
+                </p>
+
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={isBusy}
+                    className="inline-flex items-center gap-2 rounded-lg border border-ink bg-ink px-4 py-2.5 text-sm font-semibold text-card transition hover:bg-ink/90 disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     {isBusy ? (
                       <LoaderCircle
-                        className="h-6 w-6 animate-spin text-stamp"
+                        className="h-4 w-4 animate-spin"
                         aria-hidden="true"
                       />
                     ) : (
-                      <UploadCloud className="h-6 w-6" aria-hidden="true" />
+                      <FolderOpen className="h-4 w-4" aria-hidden="true" />
                     )}
-                  </span>
+                    {isReadingFile
+                      ? "Reading bill…"
+                      : isAiScanning
+                        ? "Scanning…"
+                        : "Choose file"}
+                  </button>
 
-                  <h2 className="mt-4 font-serif text-2xl font-medium tracking-[-0.02em] text-ink sm:text-3xl">
-                    {isDragging
-                      ? "Drop the bill right here"
-                      : "Drop your itemized bill here"}
-                  </h2>
-                  <p className="mt-2 max-w-md text-sm leading-6 text-ink-muted">
-                    PDF with selectable text, CSV, TSV, or TXT. Parsing happens
-                    entirely in this browser tab — nothing is uploaded.
-                  </p>
-
-                  <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      disabled={isBusy}
-                      className="inline-flex items-center gap-2 rounded-lg border border-ink bg-ink px-4 py-2.5 text-sm font-semibold text-card transition hover:bg-ink/90 disabled:cursor-not-allowed disabled:opacity-60"
-                    >
-                      {isBusy ? (
-                        <LoaderCircle
-                          className="h-4 w-4 animate-spin"
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <FolderOpen className="h-4 w-4" aria-hidden="true" />
-                      )}
-                      {isReadingFile
-                        ? "Reading bill…"
-                        : isAiScanning
-                          ? "Scanning…"
-                          : "Choose file"}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleDownloadSampleCsv}
-                      disabled={isBusy}
-                      className="inline-flex items-center gap-2 rounded-lg border border-rule bg-card px-4 py-2.5 text-sm font-semibold text-ink transition hover:border-stamp/40 hover:bg-paper disabled:cursor-not-allowed disabled:opacity-60"
-                    >
-                      <Download className="h-4 w-4" aria-hidden="true" />
-                      Download sample CSV
-                    </button>
-                  </div>
-
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept=".pdf,.csv,.tsv,.txt,application/pdf,text/csv,text/tab-separated-values,text/plain"
-                    className="sr-only"
-                    aria-label="Upload itemized bill file"
-                    onChange={handleFileInputChange}
-                  />
-
-                  <p className="mt-3 text-xs text-ink-muted">
-                    or drag and drop a file from your computer
-                  </p>
+                  <button
+                    type="button"
+                    onClick={handleDownloadSampleCsv}
+                    disabled={isBusy}
+                    className="inline-flex items-center gap-2 rounded-lg border border-rule bg-card px-4 py-2.5 text-sm font-semibold text-ink transition hover:border-stamp/40 hover:bg-paper disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    <Download className="h-4 w-4" aria-hidden="true" />
+                    Download sample CSV
+                  </button>
                 </div>
 
-                {pendingScan ? (
-                  <div className="mt-4 rounded-xl border border-stamp/25 bg-stamp-soft/45 p-4">
-                    <div className="flex items-start gap-2.5">
-                      <Sparkles
-                        className="mt-0.5 h-4 w-4 shrink-0 text-stamp"
-                        aria-hidden="true"
-                      />
-                      <div>
-                        <p className="text-sm font-semibold text-ink">
-                          Ready to scan {pendingScan.fileName}
-                        </p>
-                        <p className="mt-1 text-xs leading-5 text-ink-muted">
-                          {pendingScan.rawText.length.toLocaleString("en-US")}{" "}
-                          characters extracted locally.{" "}
-                          {fireworksConnected
-                            ? `Fireworks Open-Weight is connected (${shortModelName(fireworksModel)}). Use AI for messy OCR/layout, or fall back to the deterministic regex parser.`
-                            : "No Fireworks key is connected, so use the local regex parser."}
-                        </p>
-                      </div>
-                    </div>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".pdf,.csv,.tsv,.txt,application/pdf,text/csv,text/tab-separated-values,text/plain"
+                  className="sr-only"
+                  aria-label="Upload itemized bill file"
+                  onChange={handleFileInputChange}
+                />
 
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      {fireworksConnected ? (
-                        <button
-                          type="button"
-                          onClick={() => void handlePendingAiScan()}
-                          disabled={isBusy}
-                          className="inline-flex items-center gap-2 rounded-lg border border-stamp bg-stamp px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-stamp/90 disabled:cursor-not-allowed disabled:opacity-60"
-                        >
-                          {isAiScanning ? (
-                            <LoaderCircle
-                              className="h-4 w-4 animate-spin"
-                              aria-hidden="true"
-                            />
-                          ) : (
-                            <Sparkles className="h-4 w-4" aria-hidden="true" />
-                          )}
-                          {isAiScanning
-                            ? "Scanning with Fireworks…"
-                            : "Scan with Fireworks AI (Open-Weight)"}
-                        </button>
-                      ) : null}
-
-                      <button
-                        type="button"
-                        onClick={handlePendingLocalScan}
-                        disabled={isBusy}
-                        className="inline-flex items-center gap-2 rounded-lg border border-ink bg-card px-4 py-2.5 text-sm font-semibold text-ink transition hover:bg-paper disabled:cursor-not-allowed disabled:opacity-60"
-                      >
-                        <ScanSearch className="h-4 w-4" aria-hidden="true" />
-                        Use local parser
-                      </button>
-                    </div>
-                  </div>
-                ) : null}
-
-                {uploadFeedback ? (
-                  <div
-                    role={uploadFeedback.kind === "error" ? "alert" : "status"}
-                    className={`mt-4 flex items-start gap-2.5 rounded-xl border px-4 py-3 text-sm leading-6 ${
-                      uploadFeedback.kind === "error"
-                        ? "border-stamp/25 bg-stamp-soft text-stamp"
-                        : "border-verified/25 bg-verified-soft text-verified"
-                    }`}
-                  >
-                    {uploadFeedback.kind === "error" ? (
-                      <AlertCircle
-                        className="mt-0.5 h-4 w-4 shrink-0"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <Check
-                        className="mt-0.5 h-4 w-4 shrink-0"
-                        aria-hidden="true"
-                      />
-                    )}
-                    <p>{uploadFeedback.message}</p>
-                  </div>
-                ) : null}
+                <p className="mt-2.5 text-xs text-ink-muted">
+                  or drag and drop a file from your computer
+                </p>
               </div>
 
-              <aside className="rounded-xl border border-rule bg-paper/50 p-5">
-                <h3 className="font-serif text-xl font-medium text-ink">
-                  What works best
-                </h3>
-                <ul className="mt-3 space-y-3 text-sm leading-6 text-ink-muted">
-                  <li className="flex gap-2.5">
-                    <FileText
+              {pendingScan ? (
+                <div className="rounded-xl border border-stamp/25 bg-stamp-soft/45 p-4">
+                  <div className="flex items-start gap-2.5">
+                    <Sparkles
                       className="mt-0.5 h-4 w-4 shrink-0 text-stamp"
                       aria-hidden="true"
                     />
-                    <span>
-                      <strong className="font-semibold text-ink">PDF:</strong>{" "}
-                      selectable text, not a scanned photo. Scanned bills need
-                      OCR before upload.
-                    </span>
-                  </li>
-                  <li className="flex gap-2.5">
-                    <ReceiptText
-                      className="mt-0.5 h-4 w-4 shrink-0 text-amber"
+                    <div>
+                      <p className="text-sm font-semibold text-ink">
+                        Ready to scan {pendingScan.fileName}
+                      </p>
+                      <p className="mt-1 text-xs leading-5 text-ink-muted">
+                        {pendingScan.rawText.length.toLocaleString("en-US")}{" "}
+                        characters extracted locally.{" "}
+                        {fireworksConnected
+                          ? `Fireworks Open-Weight is connected (${shortModelName(fireworksModel)}). Use AI for messy OCR/layout, or fall back to the deterministic regex parser.`
+                          : "No Fireworks key is connected, so use the local regex parser."}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {fireworksConnected ? (
+                      <button
+                        type="button"
+                        onClick={() => void handlePendingAiScan()}
+                        disabled={isBusy}
+                        className="inline-flex items-center gap-2 rounded-lg border border-stamp bg-stamp px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-stamp/90 disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        {isAiScanning ? (
+                          <LoaderCircle
+                            className="h-4 w-4 animate-spin"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Sparkles className="h-4 w-4" aria-hidden="true" />
+                        )}
+                        {isAiScanning
+                          ? "Scanning with Fireworks…"
+                          : "Scan with Fireworks AI (Open-Weight)"}
+                      </button>
+                    ) : null}
+
+                    <button
+                      type="button"
+                      onClick={handlePendingLocalScan}
+                      disabled={isBusy}
+                      className="inline-flex items-center gap-2 rounded-lg border border-ink bg-card px-4 py-2.5 text-sm font-semibold text-ink transition hover:bg-paper disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      <ScanSearch className="h-4 w-4" aria-hidden="true" />
+                      Use local parser
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              {uploadFeedback ? (
+                <div
+                  role={uploadFeedback.kind === "error" ? "alert" : "status"}
+                  className={`flex items-start gap-2.5 rounded-xl border px-4 py-3 text-sm leading-6 ${
+                    uploadFeedback.kind === "error"
+                      ? "border-stamp/25 bg-stamp-soft text-stamp"
+                      : "border-verified/25 bg-verified-soft text-verified"
+                  }`}
+                >
+                  {uploadFeedback.kind === "error" ? (
+                    <AlertCircle
+                      className="mt-0.5 h-4 w-4 shrink-0"
                       aria-hidden="true"
                     />
-                    <span>
+                  ) : (
+                    <Check
+                      className="mt-0.5 h-4 w-4 shrink-0"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <p>{uploadFeedback.message}</p>
+                </div>
+              ) : null}
+
+              {nsaContextPanel}
+
+              <details className="group rounded-xl border border-rule bg-paper/45">
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-sm font-semibold text-ink [&::-webkit-details-marker]:hidden">
+                  <span className="inline-flex items-center gap-2">
+                    <FileText
+                      className="h-4 w-4 text-ink-muted"
+                      aria-hidden="true"
+                    />
+                    Supported formats
+                  </span>
+                  <ChevronDown
+                    className="h-4 w-4 text-ink-muted transition group-open:rotate-180"
+                    aria-hidden="true"
+                  />
+                </summary>
+                <div className="border-t border-rule px-4 py-3">
+                  <ul className="space-y-2 text-xs leading-5 text-ink-muted">
+                    <li>
+                      <strong className="font-semibold text-ink">PDF:</strong>{" "}
+                      selectable text, not a scanned photo. The PDF reader runs
+                      locally via pdfjs-dist.
+                    </li>
+                    <li>
                       <strong className="font-semibold text-ink">
                         CSV / TSV:
                       </strong>{" "}
                       a header row with date, CPT/code, modifier, description,
                       quantity, and amount.
-                    </span>
-                  </li>
-                  <li className="flex gap-2.5">
-                    <ClipboardPaste
-                      className="mt-0.5 h-4 w-4 shrink-0 text-verified"
-                      aria-hidden="true"
-                    />
-                    <span>
+                    </li>
+                    <li>
                       <strong className="font-semibold text-ink">TXT:</strong>{" "}
                       one service per line with a CPT/HCPCS code and a dollar
-                      amount like <span className="mono-tabular">$1,250.00</span>.
-                    </span>
-                  </li>
-                </ul>
-
-                <div className="mt-5 flex items-start gap-2 rounded-lg border border-verified/20 bg-verified-soft p-3 text-xs leading-5 text-verified">
-                  <LockKeyhole
-                    className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                    aria-hidden="true"
-                  />
-                  <p>
-                    Files stay on this device. The PDF reader and parsers run
-                    locally in your browser.
+                      amount like{" "}
+                      <span className="mono-tabular">$1,250.00</span>.
+                    </li>
+                  </ul>
+                  <p className="mt-3 flex items-start gap-2 rounded-lg border border-verified/20 bg-verified-soft p-2.5 text-xs leading-5 text-verified">
+                    <LockKeyhole
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                      aria-hidden="true"
+                    />
+                    Files stay on this device. Nothing leaves the browser unless
+                    you explicitly run Fireworks AI scanning.
                   </p>
                 </div>
-              </aside>
+              </details>
             </div>
           ) : null}
 
@@ -1110,48 +1159,7 @@ export function IntakeDesk({
                   </div>
                 ) : null}
 
-                <div className="mt-5 rounded-xl border border-rule bg-paper/50 p-4">
-                  <div className="flex items-start gap-2.5">
-                    <ShieldAlert
-                      className="mt-0.5 h-4 w-4 shrink-0 text-stamp"
-                      aria-hidden="true"
-                    />
-                    <div>
-                      <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-ink-muted">
-                        No Surprises Act context
-                      </p>
-                      <p className="mt-0.5 text-xs leading-5 text-ink-muted">
-                        Used for out-of-network lines flagged as emergency or
-                        ancillary care at an in-network facility.
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="mt-3 flex flex-wrap gap-x-6 gap-y-3">
-                    <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-medium text-ink">
-                      <input
-                        type="checkbox"
-                        checked={isEmergency}
-                        onChange={(event) =>
-                          setIsEmergency(event.target.checked)
-                        }
-                        className="h-4 w-4 rounded border-rule accent-stamp"
-                      />
-                      Emergency visit
-                    </label>
-                    <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-medium text-ink">
-                      <input
-                        type="checkbox"
-                        checked={facilityInNetwork}
-                        onChange={(event) =>
-                          setFacilityInNetwork(event.target.checked)
-                        }
-                        className="h-4 w-4 rounded border-rule accent-stamp"
-                      />
-                      Facility in-network
-                    </label>
-                  </div>
-                </div>
+                <div className="mt-5">{nsaContextPanel}</div>
 
                 <div className="mt-5 flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
                   <div>

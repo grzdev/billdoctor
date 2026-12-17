@@ -123,7 +123,7 @@ Netlify deployment is preconfigured in `netlify.toml` (`publish = "dist"` with S
 
 ```
 src/
-  components/     Header, IntakeDesk, AuditLedger, ActionKit, FireworksBoostBar
+  components/     Header, IntakeDesk, AuditLedger, ActionKit, FireworksBoostBar, Modal
   data/           cptBenchmarks.ts, sampleBills.ts, data.test.ts
   lib/            auditEngine.ts, parsers.ts, letterGenerator.ts,
                   fireworksClient.ts, rehearsalDemo.ts, browser.ts

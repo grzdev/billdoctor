@@ -3,6 +3,7 @@ import { ActionKit } from "./components/ActionKit";
 import { AuditLedger } from "./components/AuditLedger";
 import { FireworksBoostBar } from "./components/FireworksBoostBar";
 import { Header } from "./components/Header";
+import { Modal } from "./components/Modal";
 import {
   IntakeDesk,
   type AuditLaunchOptions,
@@ -44,6 +45,8 @@ export default function App() {
     null,
   );
   const [auditSourceNote, setAuditSourceNote] = useState<string | null>(null);
+  const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [newBillModalOpen, setNewBillModalOpen] = useState(false);
 
   // Fireworks settings live in React state + this tab's sessionStorage only.
   const [fireworksApiKey, setFireworksApiKey] = useState(
@@ -79,21 +82,30 @@ export default function App() {
     setScanTelemetry(options?.telemetry ?? null);
     setAuditSourceNote(options?.sourceNote ?? null);
     setSessionId((current) => current + 1);
+    setNewBillModalOpen(false);
+    setAiModalOpen(false);
     scrollToTop();
   };
 
-  const handleNewBill = () => {
+  const handleOpenNewBill = () => {
+    setNewBillModalOpen(true);
+  };
+
+  const handleBrandClick = () => {
     setReport(null);
     setAuditContext(null);
     setSelectedFindingIds(new Set());
     setScanTelemetry(null);
     setAuditSourceNote(null);
+    setNewBillModalOpen(false);
+    setAiModalOpen(false);
     scrollToTop();
   };
 
   const handleFireworksConnect = (apiKey: string, model: string) => {
     setFireworksApiKey(apiKey);
     setFireworksModel(model || FIREWORKS_DEFAULT_MODEL);
+    setAiModalOpen(false);
   };
 
   const handleFireworksDisconnect = () => {
@@ -175,22 +187,52 @@ export default function App() {
     });
   };
 
+  const handleRemoveItem = (itemId: string) => {
+    if (!report) {
+      return;
+    }
+
+    const context: ActiveAuditContext = auditContext ?? {
+      billTitle: report.billTitle,
+      facilityName: report.facilityName,
+      isEmergency: false,
+      facilityInNetwork: false,
+    };
+
+    const previousFindingIds = new Set(
+      report.findings.map((finding) => finding.id),
+    );
+    const nextReport = auditBill({
+      ...context,
+      items: report.items.filter((item) => item.id !== itemId),
+    });
+
+    setReport(nextReport);
+    setSelectedFindingIds((current) => {
+      const next = new Set<string>();
+      for (const finding of nextReport.findings) {
+        if (!previousFindingIds.has(finding.id) || current.has(finding.id)) {
+          next.add(finding.id);
+        }
+      }
+      return next;
+    });
+  };
+
   return (
     <div className="flex min-h-screen flex-col bg-paper text-ink">
-      <Header hasAudit={report !== null} onNewBill={handleNewBill} />
+      <Header
+        hasAudit={report !== null}
+        onNewBill={handleOpenNewBill}
+        onBrandClick={handleBrandClick}
+        fireworksConnected={fireworksApiKey.trim().length > 0}
+        fireworksModel={fireworksModel}
+        onOpenAiBoost={() => setAiModalOpen(true)}
+      />
 
       <main className="flex-1">
-        <div className="mx-auto max-w-7xl px-4 pt-4 sm:px-6 lg:px-8">
-          <FireworksBoostBar
-            apiKey={fireworksApiKey}
-            model={fireworksModel}
-            onConnect={handleFireworksConnect}
-            onDisconnect={handleFireworksDisconnect}
-          />
-        </div>
-
         {report ? (
-          <div className="mx-auto max-w-7xl space-y-8 px-4 py-7 sm:px-6 sm:py-9 lg:px-8 lg:py-10">
+          <div className="mx-auto max-w-7xl space-y-8 px-4 py-6 sm:px-6 sm:py-8 lg:px-8 lg:py-9">
             <AuditLedger
               key={`ledger-${sessionId}`}
               report={report}
@@ -200,6 +242,7 @@ export default function App() {
               onSelectAllFindings={handleSelectAllFindings}
               onClearAllFindings={handleClearAllFindings}
               onAddItem={handleAddItem}
+              onRemoveItem={handleRemoveItem}
               scanTelemetry={scanTelemetry}
               sourceNote={auditSourceNote}
             />
@@ -210,6 +253,7 @@ export default function App() {
               selectedFindingIds={selectedFindingIds}
               fireworksApiKey={fireworksApiKey}
               fireworksModel={fireworksModel}
+              onOpenAiBoost={() => setAiModalOpen(true)}
             />
           </div>
         ) : (
@@ -233,6 +277,36 @@ export default function App() {
           </p>
         </div>
       </footer>
+
+      <Modal
+        open={aiModalOpen}
+        onClose={() => setAiModalOpen(false)}
+        title="Fireworks Open-Weight AI Boost"
+        subtitle="Optional: connect a Fireworks API key for messy-bill extraction and live call rehearsal. Without a key, BillDoctor stays in Local Deterministic Mode."
+        size="md"
+      >
+        <FireworksBoostBar
+          apiKey={fireworksApiKey}
+          model={fireworksModel}
+          onConnect={handleFireworksConnect}
+          onDisconnect={handleFireworksDisconnect}
+        />
+      </Modal>
+
+      <Modal
+        open={newBillModalOpen}
+        onClose={() => setNewBillModalOpen(false)}
+        title="Audit Another Bill"
+        subtitle="Switch sample, upload a PDF/CSV, or paste a new bill — Cancel to keep your current audit"
+        size="xl"
+      >
+        <IntakeDesk
+          onAudit={handleAudit}
+          fireworksApiKey={fireworksApiKey}
+          fireworksModel={fireworksModel}
+          compact
+        />
+      </Modal>
     </div>
   );
 }

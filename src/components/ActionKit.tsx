@@ -47,6 +47,7 @@ interface ActionKitProps {
   selectedFindingIds: Set<string>;
   fireworksApiKey: string;
   fireworksModel: string;
+  onOpenAiBoost: () => void;
 }
 
 type ActionTab = "letter" | "phone" | "json" | "rehearsal";
@@ -89,11 +90,11 @@ const INPUT_CLASS =
 
 function PhoneScriptView({ script }: { script: PhoneScript }) {
   const [checkedPoints, setCheckedPoints] = useState<boolean[]>(() =>
-    script.talkingPoints.map(() => true),
+    script.talkingPoints.map(() => false),
   );
 
   useEffect(() => {
-    setCheckedPoints(script.talkingPoints.map(() => true));
+    setCheckedPoints(script.talkingPoints.map(() => false));
   }, [script]);
 
   const checkedCount = checkedPoints.filter(Boolean).length;
@@ -139,7 +140,7 @@ function PhoneScriptView({ script }: { script: PhoneScript }) {
             </p>
             <div className="mt-3 space-y-2.5">
               {script.talkingPoints.map((point, index) => {
-                const isChecked = checkedPoints[index] ?? true;
+                const isChecked = checkedPoints[index] ?? false;
                 return (
                   <label
                     key={`${index}-${point.slice(0, 28)}`}
@@ -155,7 +156,7 @@ function PhoneScriptView({ script }: { script: PhoneScript }) {
                       onChange={() =>
                         setCheckedPoints((current) => {
                           const next = [...current];
-                          next[index] = !(next[index] ?? true);
+                          next[index] = !(next[index] ?? false);
                           return next;
                         })
                       }
@@ -279,12 +280,6 @@ function RehearsalBubble({ message }: { message: RehearsalMessage }) {
           </p>
         ) : null}
 
-        {!isUser && message.mode === "demo" ? (
-          <p className="mt-2 inline-flex items-center gap-1 rounded-full border border-amber/25 bg-amber-soft px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.1em] text-amber">
-            Demo Rehearsal Mode · deterministic
-          </p>
-        ) : null}
-
         {!isUser && message.coachingTip ? (
           <div className="mt-2 rounded-lg border border-amber/25 bg-amber-soft/60 px-2.5 py-2 text-xs leading-5 text-ink-muted">
             <span className="font-semibold text-amber">Coach: </span>
@@ -307,11 +302,13 @@ function CallRehearsal({
   selectedFindingIds,
   fireworksApiKey,
   fireworksModel,
+  onOpenAiBoost,
 }: {
   report: BillAuditReport;
   selectedFindingIds: Set<string>;
   fireworksApiKey: string;
   fireworksModel: string;
+  onOpenAiBoost: () => void;
 }) {
   const connected = fireworksApiKey.trim().length > 0;
   const totals = computeSelectedTotals(report, selectedFindingIds);
@@ -479,25 +476,30 @@ function CallRehearsal({
           <p className="mt-1 max-w-2xl text-sm leading-6 text-ink-muted">
             {connected
               ? `Practice your selected findings against ${shortModelName(fireworksModel)} in real time. Every reply shows real wall-clock latency and tokens/sec.`
-              : "No API key connected, so this is Demo Rehearsal Mode: 3 realistic billing-rep objections tailored to your selected CPT codes, with coaching tips after each turn."}
+              : "Practice with 3 realistic billing-rep objections tailored to your selected CPT codes, with coaching tips after each turn."}
           </p>
         </div>
-        <span
-          className={`inline-flex shrink-0 items-center gap-1.5 self-start rounded-full border px-3 py-1.5 text-[11px] font-semibold lg:self-auto ${
-            connected
-              ? "border-verified/25 bg-verified-soft text-verified"
-              : "border-amber/30 bg-amber-soft text-amber"
-          }`}
-        >
-          {connected ? (
+        {connected ? (
+          <span className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-full border border-verified/25 bg-verified-soft px-3 py-1.5 text-[11px] font-semibold text-verified lg:self-auto">
             <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-          ) : (
-            <Headset className="h-3.5 w-3.5" aria-hidden="true" />
-          )}
-          {connected
-            ? `Fireworks live · ${shortModelName(fireworksModel)}`
-            : "Demo Rehearsal Mode"}
-        </span>
+            Fireworks live · {shortModelName(fireworksModel)}
+          </span>
+        ) : (
+          <div className="inline-flex shrink-0 flex-wrap items-center gap-1.5 self-start rounded-full border border-amber/30 bg-amber-soft py-1 pl-3 pr-1 text-[11px] font-semibold text-amber lg:self-auto">
+            <span
+              className="h-1.5 w-1.5 rounded-full bg-amber"
+              aria-hidden="true"
+            />
+            <span>Demo Rehearsal Mode</span>
+            <button
+              type="button"
+              onClick={onOpenAiBoost}
+              className="ml-1 rounded-full border border-amber/25 bg-card px-2.5 py-1 text-[10.5px] font-semibold text-ink transition hover:border-stamp/40 hover:bg-paper"
+            >
+              Connect Fireworks Key
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1.3fr)_minmax(0,0.7fr)]">
@@ -506,7 +508,7 @@ function CallRehearsal({
             <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-ink-muted">
               {connected
                 ? "Live call · Fireworks Open-Weight"
-                : "Demo call · deterministic rehearsal"}
+                : "Practice call · selected findings"}
             </p>
             <button
               type="button"
@@ -642,19 +644,6 @@ function CallRehearsal({
             </ul>
           </section>
 
-          {!connected ? (
-            <div className="flex items-start gap-2 rounded-xl border border-rule bg-card p-3 text-[11px] leading-5 text-ink-muted">
-              <Sparkles
-                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-stamp"
-                aria-hidden="true"
-              />
-              <p>
-                This is Demo Rehearsal Mode. Connect a Fireworks API key in the
-                Fireworks AI Boost bar above for live open-weight replies with
-                real ms + tok/s telemetry.
-              </p>
-            </div>
-          ) : null}
         </aside>
       </div>
     </div>
@@ -666,6 +655,7 @@ export function ActionKit({
   selectedFindingIds,
   fireworksApiKey,
   fireworksModel,
+  onOpenAiBoost,
 }: ActionKitProps) {
   const initialVisitDate =
     report.items.find((item) => item.serviceDate)?.serviceDate ?? "";
@@ -802,11 +792,11 @@ export function ActionKit({
         </div>
 
         <div className="overflow-hidden rounded-2xl border border-rule bg-card shadow-[0_20px_55px_-38px_rgba(20,25,24,0.45)]">
-          <div className="border-b border-rule bg-paper/70 p-2.5 sm:p-3">
+          <div className="border-b border-rule bg-paper/55 px-2.5 py-2.5 sm:px-3">
             <div
               role="tablist"
               aria-label="Dispute action kit"
-              className="grid gap-1.5 sm:grid-cols-2 xl:grid-cols-4"
+              className="flex flex-nowrap items-center gap-1 overflow-x-auto rounded-lg border border-rule bg-paper/80 p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
             >
               {ACTION_TABS.map((tab) => {
                 const Icon = tab.icon;
@@ -819,41 +809,24 @@ export function ActionKit({
                     role="tab"
                     aria-selected={isActive}
                     aria-controls={`action-panel-${tab.id}`}
+                    title={tab.hint}
                     onClick={() => {
                       setActiveTab(tab.id);
                       setCopyError(null);
                     }}
-                    className={`group flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-stamp/40 focus-visible:ring-offset-2 focus-visible:ring-offset-paper ${
+                    className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-2 text-xs font-semibold outline-none focus-visible:ring-2 focus-visible:ring-stamp/40 ${
                       isActive
-                        ? "border-ink bg-ink text-white shadow-sm"
-                        : "border-transparent bg-transparent text-ink hover:border-rule hover:bg-card"
+                        ? "border-rule bg-card text-ink shadow-sm"
+                        : "border-transparent bg-transparent text-ink-muted hover:bg-card/55 hover:text-ink"
                     }`}
                   >
-                    <span
-                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md border ${
-                        isActive
-                          ? "border-white/20 bg-white/10 text-white"
-                          : "border-rule bg-card text-stamp group-hover:border-stamp/30"
+                    <Icon
+                      className={`h-3.5 w-3.5 shrink-0 ${
+                        isActive ? "text-stamp" : "text-ink-muted"
                       }`}
-                    >
-                      <Icon className="h-4 w-4" aria-hidden="true" />
-                    </span>
-                    <span className="min-w-0">
-                      <span
-                        className={`block whitespace-nowrap text-[13px] font-semibold leading-tight ${
-                          isActive ? "text-white" : "text-ink"
-                        }`}
-                      >
-                        {tab.label}
-                      </span>
-                      <span
-                        className={`mt-0.5 block whitespace-nowrap text-[10.5px] leading-tight ${
-                          isActive ? "text-white/70" : "text-ink-muted"
-                        }`}
-                      >
-                        {tab.hint}
-                      </span>
-                    </span>
+                      aria-hidden="true"
+                    />
+                    {tab.label}
                   </button>
                 );
               })}
@@ -1032,7 +1005,7 @@ export function ActionKit({
                       Live preview
                     </span>
                   </div>
-                  <div className="mt-3 max-h-[42rem] overflow-auto rounded-xl border border-rule bg-white p-5 shadow-inner sm:p-8">
+                  <div className="mt-3 rounded-xl border border-rule bg-white p-5 shadow-inner sm:p-8">
                     <pre className="whitespace-pre-wrap break-words font-serif text-[14.5px] leading-7 text-ink">
                       {letterText}
                     </pre>
@@ -1135,6 +1108,7 @@ export function ActionKit({
                   selectedFindingIds={selectedFindingIds}
                   fireworksApiKey={fireworksApiKey}
                   fireworksModel={fireworksModel}
+                  onOpenAiBoost={onOpenAiBoost}
                 />
               </div>
             ) : null}

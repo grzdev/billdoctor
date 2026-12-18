@@ -34,6 +34,8 @@ export interface ParsedBillResult {
 // ── Shared parsing helpers ───────────────────────────────────────────────
 
 const CREDIT_KEYWORD_PATTERN = /\b(?:credit|refund|adjustment|discount)\b/i;
+const CREDIT_INDICATOR_PATTERN =
+  /(?:^\s*\(?CR\)?(?=\s|$)|\b\(?CR\)?\s*[.;,]?\s*$)/i;
 const SUMMARY_LINE_PATTERN =
   /^(?:grand\s+total|total|subtotal|sub-total|balance(?:\s+due)?|amount\s+due|statement\s+total|invoice\s+total)\b/i;
 
@@ -42,9 +44,16 @@ const SUMMARY_LINE_PATTERN =
  * Strips "$", commas, and whitespace, then rounds Number(value) * 100.
  * Parentheses and leading minus signs produce negative values.
  */
+function hasCreditIndicator(text: string): boolean {
+  return (
+    CREDIT_KEYWORD_PATTERN.test(text) || CREDIT_INDICATOR_PATTERN.test(text)
+  );
+}
+
 function parseCents(raw: string): number | null {
   let cleaned = raw
     .trim()
+    .replace(CREDIT_INDICATOR_PATTERN, " ")
     .replace(/\b(?:credit|refund|adjustment|discount)\b/gi, " ")
     .replace(/[$,\s]/g, "")
     .replace(/[−–—]/g, "-");
@@ -613,8 +622,9 @@ export function parseCsvBill(csvText: string): ParsedBillResult {
     const serviceDate = normalizeDate(cellAt(row, columns.serviceDate));
     const isCredit =
       signedCents < 0 ||
-      CREDIT_KEYWORD_PATTERN.test(descriptionCell) ||
-      CREDIT_KEYWORD_PATTERN.test(codeCell);
+      hasCreditIndicator(descriptionCell) ||
+      hasCreditIndicator(codeCell) ||
+      hasCreditIndicator(billedCell);
 
     if (isCredit) {
       const description =
@@ -680,7 +690,7 @@ const RAW_DATE_PATTERN =
 // Bare whole numbers (dates, CPT codes, quantities) are never matched as money.
 const MINUS_CLASS = "\\-\\u2212\\u2013\\u2014";
 const RAW_AMOUNT_GLOBAL_PATTERN = new RegExp(
-  `(?<![\\d.,])(?:\\(\\s*[${MINUS_CLASS}]?\\s*\\$?\\s*[${MINUS_CLASS}]?\\s*(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d{2})?\\s*[${MINUS_CLASS}]?\\s*\\)|[${MINUS_CLASS}]?\\s*\\$\\s*[${MINUS_CLASS}]?\\s*(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d{2})?(?:\\s*[${MINUS_CLASS}])?|[${MINUS_CLASS}]?\\s*(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}(?:\\s*[${MINUS_CLASS}])?)(?![\\d,])`,
+  `(?<![\\d.,])(?:\\(\\s*[${MINUS_CLASS}]?\\s*\\$?\\s*[${MINUS_CLASS}]?\\s*(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d{1,2})?\\s*[${MINUS_CLASS}]?\\s*\\)|[${MINUS_CLASS}]?\\s*\\$\\s*[${MINUS_CLASS}]?\\s*(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d{1,2})?(?:\\s*[${MINUS_CLASS}])?|[${MINUS_CLASS}]?\\s*(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{1,2}(?:\\s*[${MINUS_CLASS}])?)(?![\\d,]|\\.\\d)`,
   "g",
 );
 
@@ -719,7 +729,7 @@ function parseRawAmountToken(
   }
 
   const magnitudeCents = Math.round(numeric * 100);
-  const creditKeyword = CREDIT_KEYWORD_PATTERN.test(line);
+  const creditKeyword = hasCreditIndicator(line);
   const isNegative = parenthesized || hasMinusSign || creditKeyword;
 
   return {

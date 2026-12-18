@@ -244,6 +244,65 @@ Supplies $55.00 $65.00`;
     );
   });
 
+  it("treats leading or trailing CR credit indicators as credits, never positive charges", () => {
+    const raw = `2025-03-14 70450 CT head $200.00 CR
+CR 2025-03-14 70450 CT head $150.00
+2025-03-14 99213 Office visit $90.00 CR.
+2025-03-14 85025 CBC $20.00`;
+
+    const result = parseRawBillText(raw);
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0]).toMatchObject({
+      cptCode: "85025",
+      billedCents: 2000,
+    });
+    expect(result.credits).toHaveLength(3);
+    expect(result.credits.map((credit) => credit.amountCents)).toEqual([
+      -20000, -15000, -9000,
+    ]);
+    expect(result.credits.every((credit) => credit.amountCents < 0)).toBe(true);
+
+    const csv = `service_date,cpt_code,description,quantity,billed_amount
+2025-03-14,70450,CT head,1,"$200.00 CR"
+2025-03-14,CR 70450,CT head,1,"$150.00"
+2025-03-14,99213,Office visit,1,$90.00`;
+
+    const csvResult = parseCsvBill(csv);
+    expect(csvResult.items).toHaveLength(1);
+    expect(csvResult.items[0]?.cptCode).toBe("99213");
+    expect(csvResult.credits.map((credit) => credit.amountCents)).toEqual([
+      -20000, -15000,
+    ]);
+  });
+
+  it("parses single-decimal monetary amounts as exact cents, not truncated dollars", () => {
+    const raw = `2025-03-14 99213 Office visit $123.4
+2025-03-14 70450 CT head $123.45
+2025-03-14 85025 CBC 123.4
+Supplies $55.5`;
+
+    const result = parseRawBillText(raw);
+    expect(result.items.map((item) => item.billedCents)).toEqual([
+      12340, 12345, 12340,
+    ]);
+    expect(result.items[0]?.billedCents).toBe(12340);
+    expect(result.items[0]?.billedCents).not.toBe(12300);
+    expect(result.unrecognizedLines).toHaveLength(1);
+    expect(result.unrecognizedLines[0]).toMatchObject({
+      description: "Supplies",
+      amountCents: 5550,
+    });
+
+    const csv = `service_date,cpt_code,description,quantity,billed_amount
+2025-03-14,99213,Office visit,1,$123.4
+2025-03-14,70450,CT head,1,$123.45`;
+
+    const csvResult = parseCsvBill(csv);
+    expect(csvResult.items.map((item) => item.billedCents)).toEqual([
+      12340, 12345,
+    ]);
+  });
+
   it("handles a mix of recognized charges, credits, and unrecognized lines", () => {
     const raw = `2025-03-14 99285 Emergency department visit, level 5 $1,850.00
 2025-03-14 84484-91 Troponin, quantitative $210.00

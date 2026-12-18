@@ -15,7 +15,7 @@ Hospital itemized statements are dense, coded, and often priced far above what M
 
 - **Private by default:** PDFs, CSVs, and pasted text are parsed locally in the browser.
 - **Deterministic by design:** the audit engine never relies on an LLM for money math.
-- **AI is optional:** connect a Fireworks API key to use open-weight models for messy OCR/layout extraction and live call rehearsal; without a key, the app stays in Local Deterministic Mode with a deterministic Demo Rehearsal.
+- **AI is optional:** connect a Fireworks API key to use open-weight models for messy OCR/layout text extraction and live call rehearsal; without a key, the app stays in Local Deterministic Mode with a deterministic Demo Rehearsal.
 - **No dead ends:** every action — sample load, file upload, paste, add line, toggle finding, copy, download, print, rehearse — is wired end to end.
 
 ---
@@ -32,7 +32,7 @@ Browser-local PDF/CSV/Text   →   Deterministic integer-cent   →   Dispute Le
 
 ### 1. Ingest — Local first, AI optional
 
-- **Local extraction:** `pdfjs-dist` extracts selectable PDF text entirely in the browser with a Vite-resolved worker; `parseCsvBill` handles comma/tab itemized statements; `parseRawBillText` pulls CPT/HCPCS codes, dates, descriptions, and dollar amounts from messy pasted or PDF-extracted text.
+- **Local extraction:** `pdfjs-dist` extracts selectable PDF text entirely in the browser with a Vite-resolved worker. Image-only scanned PDFs contain no selectable text and require OCR before text extraction; they cannot be parsed directly. `parseCsvBill` handles comma/tab itemized statements; `parseRawBillText` pulls CPT/HCPCS codes, dates, descriptions, and dollar amounts from messy pasted or PDF-extracted text.
 - **Fireworks Open-Weight scanner:** when a Fireworks API key is connected, PDF/TXT uploads and pasted text offer **“Scan with Fireworks AI (Open-Weight)”** via `https://api.fireworks.ai/inference/v1/chat/completions`. The model returns strict JSON line items that are validated and sanitized into integer-cent `BillLineItem[]`; the UI shows a monospace telemetry pill with real wall-clock `ms`, `tok/s`, model name, and line count. With no key, local parsing runs automatically.
 - **Import Review:** parsed files and pasted text stop at an Import Review step showing recognized charges, negative credits/adjustments (never flipped into positive charges), and unrecognized dollar-bearing lines that can be fixed and included. Partial-import notes carry into the letter, phone script, and JSON receipt.
 - **API key handling and consent:** the key lives only in React state and this tab's `sessionStorage`, and is sent only to `api.fireworks.ai`. Your bill stays on this device by default; explicit consent is required before bill text is sent to Fireworks, and extracted text can be previewed first.
@@ -102,7 +102,7 @@ https://api.fireworks.ai/inference/v1/chat/completions
 
 ## Built with Fireworks Nexus
 
-This entire project — scaffold, deterministic audit engine, parsers, letter/script generator, UI components, Fireworks client, tests, and documentation — was **100% built in OpenCode with Fireworks Nexus Auto open-weight models** (open-weight-only configuration). No closed-weight model was used for architecture, code generation, UI polish, tests, or submission prep. External QA feedback was used only to identify test cases and UX issues for the open-weight build to fix.
+All committed code in this repository — scaffold, deterministic audit engine, parsers, letter/script generator, UI components, Fireworks client, tests, and documentation — was built in **OpenCode via Fireworks Nexus Auto (open-weight models only)**. No closed-weight model was used for architecture, code generation, UI polish, tests, or documentation. External QA reviews were used only to identify edge-case test scenarios and UX defects for the open-weight build to fix.
 
 ---
 
@@ -112,7 +112,7 @@ Requires Node.js **22.13+ or 24+** (recommended: Node 24) for `pdfjs-dist`.
 
 ```bash
 npm install
-npm test          # Vitest: 85 tests across 4 files
+npm test          # Vitest: 87 tests across 4 files
 npm run dev       # Vite dev server
 npm run build     # tsc --noEmit && vite build
 npm run preview   # preview production build

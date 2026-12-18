@@ -983,7 +983,7 @@ describe("parseCsvBill", () => {
   it("parses a messy comma-separated bill with preamble, quotes, BOM, and total row", () => {
     const csv = `\uFEFFPatient: Jane Doe\n\nService Date,CPT/HCPCS,Modifiers,Service Description,Units,Amount ($)\n03/14/2025,99285,,Emergency department visit level 5,1,"$1,850.00"\n2025-03-14,70450,-59,CT head without contrast,1,"$1,650.00"\n2025-03-14,80053,"59, XE","Comprehensive metabolic panel, 14 tests",2,"$320.00"\nTotal,,,,,"$3,820.00"\n`;
 
-    const items = parseCsvBill(csv);
+    const { items } = parseCsvBill(csv);
     expect(items).toHaveLength(3);
 
     expect(items[0]).toEqual({
@@ -1018,7 +1018,7 @@ describe("parseCsvBill", () => {
   it("parses tab-separated bills with flexible headers", () => {
     const tsv = `DOS\tCode\tMod\tDescription\tQty\tBilled\n2025-04-08\tG0463\t\tHospital outpatient clinic visit - facility fee\t1\t$520.00\n2025-04-22\t73721\t\tMRI left knee without contrast\t1\t$1,780.00\n`;
 
-    const items = parseCsvBill(tsv);
+    const { items } = parseCsvBill(tsv);
     expect(items).toHaveLength(2);
     expect(items[0]).toMatchObject({
       serviceDate: "2025-04-08",
@@ -1039,7 +1039,7 @@ describe("parseCsvBill", () => {
   it("falls back to tabs when a comma-containing preamble precedes a TSV header", () => {
     const tsv = `Patient: Jane Doe, Account: 12345\nDOS\tCPT\tDescription\tQty\tBilled\n2025-01-01\t70450\tCT head\t1\t$1,650.00\n`;
 
-    const items = parseCsvBill(tsv);
+    const { items } = parseCsvBill(tsv);
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({
       cptCode: "70450",
@@ -1051,7 +1051,7 @@ describe("parseCsvBill", () => {
   it("recovers an unquoted thousands separator in the amount column", () => {
     const csv = `date,cpt,description,qty,amount\n2025-01-02,70450,CT head,1,$1,650.00\n`;
 
-    const items = parseCsvBill(csv);
+    const { items } = parseCsvBill(csv);
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({
       serviceDate: "2025-01-02",
@@ -1065,7 +1065,7 @@ describe("parseCsvBill", () => {
   it("handles minimal headers, missing optional columns, and exact cents", () => {
     const csv = `Dos,Procedure Code,Charge\n2025-05-01,99213,310\n2025-05-02,99214,$1,234.56\n`;
 
-    const items = parseCsvBill(csv);
+    const { items } = parseCsvBill(csv);
     expect(items).toHaveLength(2);
     expect(items[0]).toMatchObject({
       serviceDate: "2025-05-01",
@@ -1085,15 +1085,16 @@ describe("parseCsvBill", () => {
   it("rounds fractional dollars to exact integer cents without drift", () => {
     const csv = `date,code,description,qty,amount\n2025-01-01,85025,CBC,1,$0.10\n2025-01-01,85027,CBC no diff,1,$0.29\n2025-01-01,80053,CMP,1,$1,234.56\n`;
 
-    const items = parseCsvBill(csv);
+    const { items } = parseCsvBill(csv);
     expect(items.map((item) => item.billedCents)).toEqual([10, 29, 123456]);
     expect(items.every((item) => Number.isInteger(item.billedCents))).toBe(true);
   });
 
-  it("returns an empty array for empty or headerless text", () => {
-    expect(parseCsvBill("")).toEqual([]);
-    expect(parseCsvBill("   \n\t\n")).toEqual([]);
-    expect(parseCsvBill("hello,world\nfoo,bar\n")).toEqual([]);
+  it("returns an empty result for empty or headerless text", () => {
+    const empty = { items: [], credits: [], unrecognizedLines: [] };
+    expect(parseCsvBill("")).toEqual(empty);
+    expect(parseCsvBill("   \n\t\n")).toEqual(empty);
+    expect(parseCsvBill("hello,world\nfoo,bar\n")).toEqual(empty);
   });
 });
 
@@ -1112,7 +1113,7 @@ Patient: Jane Doe   Account: A-12345
 Total $9,480.00`;
 
   it("extracts CPT/HCPCS lines with dates, descriptions, and integer cents", () => {
-    const items = parseRawBillText(raw);
+    const { items } = parseRawBillText(raw);
     expect(items).toHaveLength(6);
 
     expect(items[0]).toEqual({
@@ -1164,7 +1165,7 @@ Just a summary line $9,480.00
 Total $1,850.00
 Total for 99285 $1,850.00`;
 
-    const items = parseRawBillText(text);
+    const { items } = parseRawBillText(text);
     expect(items).toHaveLength(2);
     expect(items[0]).toMatchObject({
       cptCode: "G0463",
@@ -1185,7 +1186,7 @@ Total for 99285 $1,850.00`;
 3/4/2025 85025 CBC 7.77
 3/4/2025 80053 CMP $1,234.56`;
 
-    const items = parseRawBillText(text);
+    const { items } = parseRawBillText(text);
     expect(items.map((item) => item.billedCents)).toEqual([165000, 777, 123456]);
     expect(items.map((item) => item.serviceDate)).toEqual([
       "2025-03-04",
@@ -1194,11 +1195,99 @@ Total for 99285 $1,850.00`;
     ]);
   });
 
-  it("returns an empty array when no line has both a code and an amount", () => {
-    expect(parseRawBillText("")).toEqual([]);
+  it("returns an empty result when no billable, credit, or unrecognized dollar lines exist", () => {
+    const empty = { items: [], credits: [], unrecognizedLines: [] };
+    expect(parseRawBillText("")).toEqual(empty);
     expect(parseRawBillText("No codes or charges here.\nTotal $100.00")).toEqual(
-      [],
+      empty,
     );
+  });
+});
+
+// ── Undated charges and partial-import warning preservation ──────────────
+
+describe("undated charges and import warnings", () => {
+  it("never classifies two undated charges as confirmed duplicates or unbundled procedures", () => {
+    const report = auditItems([
+      makeItem({
+        id: "undated-a",
+        serviceDate: "",
+        cptCode: "85025",
+        billedCents: 1000,
+      }),
+      makeItem({
+        id: "undated-b",
+        serviceDate: "",
+        cptCode: "85025",
+        billedCents: 1000,
+      }),
+      makeItem({
+        id: "undated-c",
+        serviceDate: "",
+        cptCode: "85027",
+        billedCents: 900,
+      }),
+    ]);
+
+    expect(findingsOfType(report, "duplicate")).toHaveLength(0);
+    expect(findingsOfType(report, "unbundling")).toHaveLength(0);
+  });
+
+  it("preserves partial-import warnings in letters, phone scripts, and JSON receipts", () => {
+    const bill = requireSampleBill("er-chest-pain");
+    const warning =
+      'Excluded 1 credit/adjustment line totaling -$200.00; credits are never counted as positive charges.';
+    const exclusions = [
+      {
+        kind: "dismissed-unrecognized" as const,
+        description: "Supplies",
+        amountCents: 5500,
+        reason: "Dismissed during Import Review",
+      },
+    ];
+    const report = auditBill({
+      billTitle: bill.title,
+      facilityName: bill.facilityName,
+      isEmergency: bill.isEmergency,
+      facilityInNetwork: bill.facilityInNetwork,
+      items: bill.items,
+      importWarnings: [warning],
+      importExclusions: exclusions,
+      totalBasis: "reviewed-subtotal",
+    });
+    const allIds = allFindingIds(report);
+
+    expect(report.importWarnings).toEqual([warning]);
+    expect(report.importExclusions).toEqual(exclusions);
+    expect(report.totalBasis).toBe("reviewed-subtotal");
+
+    const letter = generateDisputeLetter(report, allIds, {
+      patientName: "Jordan Avery",
+      accountNumber: "SA-10001",
+      visitDate: "2025-03-14",
+    });
+    expect(letter).toContain("IMPORT REVIEW NOTES");
+    expect(letter).toContain(warning);
+    expect(letter).toContain("reviewed subtotal");
+    expect(letter).toContain("Reviewed subtotal:");
+    expect(letter).toContain("not a complete statement total");
+
+    const script = generatePhoneScript(report, allIds);
+    const points = script.talkingPoints.join("\n");
+    expect(points).toContain(warning);
+    expect(points).toContain("reviewed charges total");
+    expect(points).toContain("not a complete statement total");
+
+    const receipt = JSON.parse(buildAuditReceiptJson(report, allIds)) as {
+      importWarnings: string[];
+      importExclusions: typeof exclusions;
+      totalBasis: string;
+      totalBasisLabel: string;
+    };
+    expect(receipt.importWarnings).toEqual([warning]);
+    expect(receipt.importExclusions).toEqual(exclusions);
+    expect(receipt.totalBasis).toBe("reviewed-subtotal");
+    expect(receipt.totalBasisLabel).toContain("not a complete statement total");
   });
 });
 

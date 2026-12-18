@@ -7,6 +7,8 @@ import type {
   AuditFinding,
   BillAuditReport,
   BillLineItem,
+  ImportExclusion,
+  TotalBasis,
 } from "../types/bill";
 
 export interface AuditBillInput {
@@ -15,6 +17,9 @@ export interface AuditBillInput {
   isEmergency?: boolean;
   facilityInNetwork?: boolean;
   items: BillLineItem[];
+  importWarnings?: string[];
+  importExclusions?: ImportExclusion[];
+  totalBasis?: TotalBasis;
 }
 
 export interface SelectedAuditTotals {
@@ -118,6 +123,12 @@ function findDuplicateFindings(items: readonly BillLineItem[]): AuditFinding[] {
   for (const item of items) {
     const code = normalizeCode(item.cptCode);
     const date = item.serviceDate.trim();
+
+    // Undated charges cannot be confirmed as same-day duplicates.
+    if (date.length === 0) {
+      continue;
+    }
+
     const key = `${code}|${date}`;
 
     if (!firstSeen.has(key)) {
@@ -155,6 +166,10 @@ function findUnbundlingFindings(items: readonly BillLineItem[]): AuditFinding[] 
 
   for (const item of items) {
     const date = item.serviceDate.trim();
+    // Undated charges cannot be confirmed as same-day bundled procedures.
+    if (date.length === 0) {
+      continue;
+    }
     const codes = codesByDate.get(date) ?? new Set<string>();
     codes.add(normalizeCode(item.cptCode));
     codesByDate.set(date, codes);
@@ -163,6 +178,9 @@ function findUnbundlingFindings(items: readonly BillLineItem[]): AuditFinding[] 
   for (const item of items) {
     const code = normalizeCode(item.cptCode);
     const date = item.serviceDate.trim();
+    if (date.length === 0) {
+      continue;
+    }
     const sameDayCodes = codesByDate.get(date);
 
     if (!sameDayCodes) {
@@ -283,8 +301,8 @@ function findNsaFindings(
       lineItemId: item.id,
       type: "nsa",
       severity: "high",
-      title: `No Surprises Act protection — out-of-network ${item.providerType ?? "provider"} charge`,
-      explanation: `This out-of-network charge is protected because ${reasons.join(" and ")}. Under the federal No Surprises Act (45 CFR § 149), the patient's cost sharing is limited to in-network levels and balance billing above that amount is prohibited. ${fairTargetBasis}`,
+      title: `Potential billing protection — out-of-network ${item.providerType ?? "provider"} charge`,
+      explanation: `This out-of-network charge may be subject to federal No Surprises Act protections because ${reasons.join(" and ")}. If the No Surprises Act applies, cost sharing is generally limited to in-network levels and balance billing above that amount may be prohibited. Eligibility and coverage should be verified with the provider and health plan. ${fairTargetBasis}`,
       citation: NSA_CITATION,
       medicareRefCents: medicareTotal,
       fairTargetCents,
@@ -481,6 +499,9 @@ export function auditBill(input: AuditBillInput): BillAuditReport {
     totalBilledCents: sumBilledCents(items),
     totalFairTargetCents: 0,
     totalFlaggedOverchargeCents: 0,
+    importWarnings: input.importWarnings ? [...input.importWarnings] : [],
+    importExclusions: input.importExclusions ? [...input.importExclusions] : [],
+    totalBasis: input.totalBasis ?? "complete-statement",
   };
 
   const totals = computeSelectedTotals(

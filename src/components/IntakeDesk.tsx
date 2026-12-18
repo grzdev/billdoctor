@@ -35,8 +35,15 @@ import {
   extractTextFromPdf,
   parseCsvBill,
   parseRawBillText,
+  type ParsedBillResult,
+  type ParsedUnrecognizedLine,
 } from "../lib/parsers";
-import type { SampleBill } from "../types/bill";
+import type {
+  BillLineItem,
+  ImportExclusion,
+  SampleBill,
+} from "../types/bill";
+import { ImportReviewPanel } from "./ImportReviewPanel";
 
 export interface AuditLaunchOptions {
   telemetry?: ScanTelemetry;
@@ -61,6 +68,18 @@ interface PendingScan {
   fileName: string;
   rawText: string;
   sourceLabel: string;
+}
+
+interface ImportReviewState {
+  sourceLabel: string;
+  billTitle: string;
+  facilityName: string;
+  result: ParsedBillResult;
+  includedIds: Set<string>;
+  dismissedUnrecognized: ParsedUnrecognizedLine[];
+  isAiExtraction: boolean;
+  telemetry?: ScanTelemetry;
+  sourceNote?: string;
 }
 
 function startTimer(): number {
@@ -217,6 +236,10 @@ export function IntakeDesk({
   const [isReadingFile, setIsReadingFile] = useState(false);
   const [isAiScanning, setIsAiScanning] = useState(false);
   const [pendingScan, setPendingScan] = useState<PendingScan | null>(null);
+  const [importReview, setImportReview] = useState<ImportReviewState | null>(
+    null,
+  );
+  const [aiConsent, setAiConsent] = useState(false);
   const [uploadFeedback, setUploadFeedback] = useState<UploadFeedback | null>(
     null,
   );
@@ -228,6 +251,233 @@ export function IntakeDesk({
   const [pasteError, setPasteError] = useState<string | null>(null);
 
   const isBusy = isReadingFile || isAiScanning;
+
+  const hasAnyParsedContent = (result: ParsedBillResult): boolean =>
+    result.items.length > 0 ||
+    result.credits.length > 0 ||
+    result.unrecognizedLines.length > 0;
+
+  const startImportReview = (
+    result: ParsedBillResult,
+    meta: {
+      sourceLabel: string;
+      billTitle: string;
+      facilityName: string;
+      isAiExtraction?: boolean;
+      telemetry?: ScanTelemetry;
+      sourceNote?: string;
+    },
+  ): boolean => {
+    if (!hasAnyParsedContent(result)) {
+      return false;
+    }
+    setImportReview({
+      ...meta,
+      isAiExtraction: meta.isAiExtraction ?? false,
+      result,
+      includedIds: new Set(result.items.map((item) => item.id)),
+      dismissedUnrecognized: [],
+    });
+    setPendingScan(null);
+    setUploadFeedback(null);
+    setPasteError(null);
+    setAiConsent(false);
+    return true;
+  };
+
+  const handleRunReviewAudit = () => {
+    if (!importReview) {
+      return;
+    }
+
+    const selectedItems = importReview.result.items.filter((item) =>
+      importReview.includedIds.has(item.id),
+    );
+    if (selectedItems.length === 0) {
+      return;
+    }
+
+    const warnings: string[] = [];
+    const exclusions: ImportExclusion[] = [];
+    const excludedItems = importReview.result.items.filter(
+      (item) => !importReview.includedIds.has(item.id),
+    );
+    if (excludedItems.length > 0) {
+      const excludedTotal = excludedItems.reduce(
+        (total, item) => total + item.billedCents,
+        0,
+      );
+      warnings.push(
+        `Excluded ${excludedItems.length} recognized charge${excludedItems.length === 1 ? "" : "s"} totaling ${formatCents(excludedTotal)} during Import Review.`,
+      );
+      for (const item of excludedItems) {
+        exclusions.push({
+          kind: "excluded-charge",
+          description: `${item.cptCode} ${item.description}`,
+          amountCents: item.billedCents,
+          reason: "Excluded during Import Review",
+        });
+      }
+    }
+    if (importReview.result.credits.length > 0) {
+      const creditsTotal = importReview.result.credits.reduce(
+        (total, credit) => total + credit.amountCents,
+        0,
+      );
+      warnings.push(
+        `Excluded ${importReview.result.credits.length} credit/adjustment line${importReview.result.credits.length === 1 ? "" : "s"} totaling ${formatCents(creditsTotal)}; credits are never counted as positive charges.`,
+      );
+      for (const credit of importReview.result.credits) {
+        exclusions.push({
+          kind: "credit",
+          description: credit.description,
+          amountCents: credit.amountCents,
+          reason: "Credit/adjustment kept separate from charges",
+        });
+      }
+    }
+    if (importReview.result.unrecognizedLines.length > 0) {
+      const unrecognizedTotal = importReview.result.unrecognizedLines.reduce(
+        (total, line) => total + line.amountCents,
+        0,
+      );
+      warnings.push(
+        `Excluded ${importReview.result.unrecognizedLines.length} unrecognized line${importReview.result.unrecognizedLines.length === 1 ? "" : "s"} without a CPT/HCPCS code totaling ${formatCents(unrecognizedTotal)}; fix and add them manually if they are valid charges.`,
+      );
+      for (const line of importReview.result.unrecognizedLines) {
+        exclusions.push({
+          kind: "unrecognized",
+          description: line.description,
+          amountCents: line.amountCents,
+          reason: line.reason,
+        });
+      }
+    }
+    if (importReview.dismissedUnrecognized.length > 0) {
+      const dismissedTotal = importReview.dismissedUnrecognized.reduce(
+        (total, line) => total + line.amountCents,
+        0,
+      );
+      const dismissedList = importReview.dismissedUnrecognized
+        .map((line) => `"${line.description}" ${formatCents(line.amountCents)}`)
+        .join(", ");
+      warnings.push(
+        `Dismissed ${importReview.dismissedUnrecognized.length} unrecognized line${importReview.dismissedUnrecognized.length === 1 ? "" : "s"} totaling ${formatCents(dismissedTotal)} during Import Review (${dismissedList}); kept in the exclusion history and never counted as charges.`,
+      );
+      for (const line of importReview.dismissedUnrecognized) {
+        exclusions.push({
+          kind: "dismissed-unrecognized",
+          description: line.description,
+          amountCents: line.amountCents,
+          reason: "Dismissed during Import Review — kept in exclusion history",
+        });
+      }
+    }
+    if (importReview.isAiExtraction) {
+      warnings.push(
+        "AI-extracted charges require verification against the complete itemized statement. Fireworks extraction may omit credits, adjustments, or other lines.",
+      );
+    }
+
+    const isPartialImport =
+      warnings.length > 0 ||
+      importReview.isAiExtraction ||
+      excludedItems.length > 0 ||
+      importReview.dismissedUnrecognized.length > 0;
+
+    onAudit(
+      {
+        billTitle: importReview.billTitle,
+        facilityName: importReview.facilityName,
+        isEmergency,
+        facilityInNetwork,
+        items: selectedItems,
+        importWarnings: warnings,
+        importExclusions: exclusions,
+        totalBasis: isPartialImport
+          ? "reviewed-subtotal"
+          : "complete-statement",
+      },
+      {
+        telemetry: importReview.telemetry,
+        sourceNote: importReview.sourceNote,
+      },
+    );
+  };
+
+  const handleToggleReviewItem = (itemId: string) => {
+    setImportReview((current) => {
+      if (!current) {
+        return current;
+      }
+      const next = new Set(current.includedIds);
+      if (next.has(itemId)) {
+        next.delete(itemId);
+      } else {
+        next.add(itemId);
+      }
+      return { ...current, includedIds: next };
+    });
+  };
+
+  const handleDismissUnrecognized = (lineId: string) => {
+    setImportReview((current) => {
+      if (!current) {
+        return current;
+      }
+      const dismissed = current.result.unrecognizedLines.find(
+        (line) => line.id === lineId,
+      );
+      return {
+        ...current,
+        dismissedUnrecognized: dismissed
+          ? [...current.dismissedUnrecognized, dismissed]
+          : current.dismissedUnrecognized,
+        result: {
+          ...current.result,
+          unrecognizedLines: current.result.unrecognizedLines.filter(
+            (line) => line.id !== lineId,
+          ),
+        },
+      };
+    });
+  };
+
+  const handleFixUnrecognized = (
+    line: ParsedUnrecognizedLine,
+    fixed: {
+      cptCode: string;
+      description: string;
+      billedCents: number;
+      serviceDate: string;
+    },
+  ) => {
+    setImportReview((current) => {
+      if (!current) {
+        return current;
+      }
+      const newItem: BillLineItem = {
+        id: `review-fix-${current.result.items.length + 1}`,
+        serviceDate: fixed.serviceDate,
+        cptCode: fixed.cptCode,
+        modifiers: [],
+        description: fixed.description,
+        quantity: 1,
+        billedCents: fixed.billedCents,
+      };
+      return {
+        ...current,
+        result: {
+          ...current.result,
+          items: [...current.result.items, newItem],
+          unrecognizedLines: current.result.unrecognizedLines.filter(
+            (entry) => entry.id !== line.id,
+          ),
+        },
+        includedIds: new Set([...current.includedIds, newItem.id]),
+      };
+    });
+  };
 
   const handleLoadSample = (bill: SampleBill) => {
     onAudit(
@@ -258,6 +508,7 @@ export function IntakeDesk({
   const handleFile = async (file: File) => {
     setUploadFeedback(null);
     setPendingScan(null);
+    setAiConsent(false);
 
     const kind = getFileKind(file);
     if (!kind) {
@@ -275,10 +526,10 @@ export function IntakeDesk({
       if (kind === "csv" || kind === "tsv") {
         const text = await file.text();
         const startedAt = startTimer();
-        const items = parseCsvBill(text);
+        const parsed = parseCsvBill(text);
         const latencyMs = elapsedMs(startedAt);
 
-        if (items.length === 0) {
+        if (!hasAnyParsedContent(parsed)) {
           setUploadFeedback({
             kind: "error",
             message:
@@ -287,25 +538,19 @@ export function IntakeDesk({
           return;
         }
 
-        onAudit(
-          {
-            billTitle: `Uploaded Bill — ${file.name}`,
-            facilityName: "Uploaded Statement",
-            isEmergency,
-            facilityInNetwork,
-            items,
+        startImportReview(parsed, {
+          sourceLabel: kind.toUpperCase(),
+          billTitle: `Uploaded Bill — ${file.name}`,
+          facilityName: "Uploaded Statement",
+          telemetry: {
+            mode: "local",
+            lineCount: parsed.items.length,
+            latencyMs,
+            tokensPerSec: null,
+            model: kind === "tsv" ? "local TSV parser" : "local CSV parser",
+            sourceLabel: kind.toUpperCase(),
           },
-          {
-            telemetry: {
-              mode: "local",
-              lineCount: items.length,
-              latencyMs,
-              tokensPerSec: null,
-              model: kind === "tsv" ? "local TSV parser" : "local CSV parser",
-              sourceLabel: kind.toUpperCase(),
-            },
-          },
-        );
+        });
         return;
       }
 
@@ -337,10 +582,10 @@ export function IntakeDesk({
 
       // No API key connected: automatically fall back to the local regex parser.
       const startedAt = startTimer();
-      const items = parseRawBillText(rawText);
+      const parsed = parseRawBillText(rawText);
       const latencyMs = elapsedMs(startedAt);
 
-      if (items.length === 0) {
+      if (!hasAnyParsedContent(parsed)) {
         setUploadFeedback({
           kind: "error",
           message:
@@ -351,25 +596,19 @@ export function IntakeDesk({
         return;
       }
 
-      onAudit(
-        {
-          billTitle: `Uploaded Bill — ${file.name}`,
-          facilityName: "Uploaded Statement",
-          isEmergency,
-          facilityInNetwork,
-          items,
+      startImportReview(parsed, {
+        sourceLabel,
+        billTitle: `Uploaded Bill — ${file.name}`,
+        facilityName: "Uploaded Statement",
+        telemetry: {
+          mode: "local",
+          lineCount: parsed.items.length,
+          latencyMs,
+          tokensPerSec: null,
+          model: "local regex parser",
+          sourceLabel,
         },
-        {
-          telemetry: {
-            mode: "local",
-            lineCount: items.length,
-            latencyMs,
-            tokensPerSec: null,
-            model: "local regex parser",
-            sourceLabel,
-          },
-        },
-      );
+      });
     } catch (error) {
       setUploadFeedback({
         kind: "error",
@@ -395,6 +634,14 @@ export function IntakeDesk({
       });
       return;
     }
+    if (!aiConsent) {
+      setUploadFeedback({
+        kind: "error",
+        message:
+          "Check the consent box to allow sending this extracted bill text to Fireworks AI.",
+      });
+      return;
+    }
 
     setUploadFeedback(null);
     setIsAiScanning(true);
@@ -415,15 +662,13 @@ export function IntakeDesk({
         return;
       }
 
-      onAudit(
+      startImportReview(
+        { items: result.items, credits: [], unrecognizedLines: [] },
         {
+          sourceLabel: pendingScan.sourceLabel,
           billTitle: `Uploaded Bill — ${pendingScan.fileName}`,
           facilityName: "Uploaded Statement",
-          isEmergency,
-          facilityInNetwork,
-          items: result.items,
-        },
-        {
+          isAiExtraction: true,
           telemetry: {
             mode: "fireworks",
             lineCount: result.items.length,
@@ -454,10 +699,10 @@ export function IntakeDesk({
 
     setUploadFeedback(null);
     const startedAt = startTimer();
-    const items = parseRawBillText(pendingScan.rawText);
+    const parsed = parseRawBillText(pendingScan.rawText);
     const latencyMs = elapsedMs(startedAt);
 
-    if (items.length === 0) {
+    if (!hasAnyParsedContent(parsed)) {
       setUploadFeedback({
         kind: "error",
         message:
@@ -466,25 +711,19 @@ export function IntakeDesk({
       return;
     }
 
-    onAudit(
-      {
-        billTitle: `Uploaded Bill — ${pendingScan.fileName}`,
-        facilityName: "Uploaded Statement",
-        isEmergency,
-        facilityInNetwork,
-        items,
+    startImportReview(parsed, {
+      sourceLabel: pendingScan.sourceLabel,
+      billTitle: `Uploaded Bill — ${pendingScan.fileName}`,
+      facilityName: "Uploaded Statement",
+      telemetry: {
+        mode: "local",
+        lineCount: parsed.items.length,
+        latencyMs,
+        tokensPerSec: null,
+        model: "local regex parser",
+        sourceLabel: pendingScan.sourceLabel,
       },
-      {
-        telemetry: {
-          mode: "local",
-          lineCount: items.length,
-          latencyMs,
-          tokensPerSec: null,
-          model: "local regex parser",
-          sourceLabel: pendingScan.sourceLabel,
-        },
-      },
-    );
+    });
   };
 
   const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -512,6 +751,7 @@ export function IntakeDesk({
   const handleFillExample = () => {
     setPasteText(MESSY_EXAMPLE);
     setPasteError(null);
+    setAiConsent(false);
   };
 
   const handleRunPasteAudit = () => {
@@ -523,36 +763,29 @@ export function IntakeDesk({
     }
 
     const startedAt = startTimer();
-    const items = parseRawBillText(pasteText);
+    const parsed = parseRawBillText(pasteText);
     const latencyMs = elapsedMs(startedAt);
 
-    if (items.length === 0) {
+    if (!hasAnyParsedContent(parsed)) {
       setPasteError(
         "No line items found. Make sure each line has a 5-character CPT/HCPCS code (for example 99285 or G0463) and a dollar amount with two decimals (for example $1,250.00).",
       );
       return;
     }
 
-    setPasteError(null);
-    onAudit(
-      {
-        billTitle: "Pasted Itemized Bill",
-        facilityName: "Pasted Statement",
-        isEmergency,
-        facilityInNetwork,
-        items,
+    startImportReview(parsed, {
+      sourceLabel: "Pasted text",
+      billTitle: "Pasted Itemized Bill",
+      facilityName: "Pasted Statement",
+      telemetry: {
+        mode: "local",
+        lineCount: parsed.items.length,
+        latencyMs,
+        tokensPerSec: null,
+        model: "local regex parser",
+        sourceLabel: "Pasted text",
       },
-      {
-        telemetry: {
-          mode: "local",
-          lineCount: items.length,
-          latencyMs,
-          tokensPerSec: null,
-          model: "local regex parser",
-          sourceLabel: "Pasted text",
-        },
-      },
-    );
+    });
   };
 
   const handlePasteAiScan = async () => {
@@ -565,6 +798,12 @@ export function IntakeDesk({
     if (!fireworksConnected) {
       setPasteError(
         "Connect a Fireworks API key in the Fireworks AI Boost bar to use open-weight scanning.",
+      );
+      return;
+    }
+    if (!aiConsent) {
+      setPasteError(
+        "Check the consent box before sending bill text to Fireworks AI.",
       );
       return;
     }
@@ -586,15 +825,13 @@ export function IntakeDesk({
         return;
       }
 
-      onAudit(
+      startImportReview(
+        { items: result.items, credits: [], unrecognizedLines: [] },
         {
+          sourceLabel: "Pasted text",
           billTitle: "Pasted Itemized Bill",
           facilityName: "Pasted Statement",
-          isEmergency,
-          facilityInNetwork,
-          items: result.items,
-        },
-        {
+          isAiExtraction: true,
           telemetry: {
             mode: "fireworks",
             lineCount: result.items.length,
@@ -673,10 +910,24 @@ export function IntakeDesk({
               <span className="h-px w-8 bg-stamp" aria-hidden="true" />
               The Red-Pen Ledger
             </p>
-            <h1 className="mt-2 font-serif text-[2.25rem] leading-[1.12] tracking-[-0.04em] text-ink sm:text-[2.75rem] sm:leading-[1.12] lg:text-[3.15rem] xl:text-[3.5rem]">
+            <h1 className="mt-2 font-serif text-[2.2rem] leading-[1.12] tracking-[-0.04em] text-ink sm:text-[2.6rem] sm:leading-[1.12] lg:text-[2.95rem] xl:text-[3.05rem]">
               Find the overcharges hiding in your hospital bill.
             </h1>
-            <p className="mt-2.5 max-w-3xl text-sm leading-6 text-ink-muted sm:text-[15px] sm:leading-6">
+            <button
+              type="button"
+              onClick={() => {
+                const erBill = SAMPLE_BILLS[0];
+                if (erBill) {
+                  handleLoadSample(erBill);
+                }
+              }}
+              className="mt-2 inline-flex items-center gap-2 rounded-lg border border-stamp bg-stamp px-3 py-1.5 text-xs font-semibold text-white shadow-[0_10px_24px_-16px_rgba(200,55,45,0.9)] transition hover:bg-stamp/90"
+            >
+              <Stethoscope className="h-3.5 w-3.5" aria-hidden="true" />
+              Try the $9,480 ER Bill
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <p className="mt-2 max-w-3xl text-sm leading-5 text-ink-muted sm:text-[14.5px] sm:leading-5">
               Drop in an itemized bill and BillDoctor checks every line for
               duplicates, unbundling, upcoding, No Surprises Act violations, and
               extreme markups against illustrative CMS Medicare benchmarks —
@@ -687,7 +938,7 @@ export function IntakeDesk({
           {/* Compact 1-row workflow pill strip */}
           <ol
             aria-label="How BillDoctor works"
-            className="mt-3 flex flex-wrap items-center gap-1.5"
+            className="mt-2.5 flex flex-wrap items-center gap-1.5"
           >
             {STEPS.map((step, index) => (
               <li key={step.title} className="flex items-center gap-1.5">
@@ -714,12 +965,39 @@ export function IntakeDesk({
         </>
       ) : null}
 
-      {/* Intake panel */}
+      {/* Import Review step (shown before auditing parsed files/text) */}
+      {importReview ? (
+        <div
+          className={
+            compact
+              ? "rounded-xl border border-rule bg-card p-4 sm:p-5"
+              : "mt-3 rounded-2xl border border-rule bg-card p-4 shadow-[0_24px_60px_-38px_rgba(20,25,24,0.45)] sm:p-5 lg:p-6"
+          }
+        >
+          <ImportReviewPanel
+            sourceLabel={importReview.sourceLabel}
+            result={importReview.result}
+            includedIds={importReview.includedIds}
+            onToggleItem={handleToggleReviewItem}
+            onDismissUnrecognized={handleDismissUnrecognized}
+            onFixUnrecognized={handleFixUnrecognized}
+            onRunAudit={handleRunReviewAudit}
+            onBack={() => {
+              setImportReview(null);
+              setAiConsent(false);
+            }}
+            contextControls={nsaContextPanel}
+            isAiExtraction={importReview.isAiExtraction}
+            dismissedCount={importReview.dismissedUnrecognized.length}
+          />
+        </div>
+      ) : (
+      /* Intake panel */
       <section
         className={
           compact
             ? "overflow-hidden rounded-xl border border-rule bg-card"
-            : "mt-3 overflow-hidden rounded-2xl border border-rule bg-card shadow-[0_24px_60px_-38px_rgba(20,25,24,0.45)]"
+            : "mt-2.5 overflow-hidden rounded-2xl border border-rule bg-card shadow-[0_24px_60px_-38px_rgba(20,25,24,0.45)]"
         }
       >
         <div className="border-b border-rule bg-paper/55 px-2.5 py-2 sm:px-3">
@@ -763,7 +1041,7 @@ export function IntakeDesk({
           </div>
         </div>
 
-        <div className="p-4 sm:p-5 lg:p-6">
+        <div className="p-4 sm:p-5 lg:px-6 lg:py-5">
           {/* a) Sample bills */}
           {activeTab === "samples" ? (
             <div
@@ -786,7 +1064,7 @@ export function IntakeDesk({
                 </span>
               </div>
 
-              <div className="mt-4 grid gap-4 lg:grid-cols-3">
+              <div className="mt-4 grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-3">
                 {SAMPLE_BILLS.map((bill, index) => {
                   const Icon = SAMPLE_ICONS[index] ?? ReceiptText;
                   const flaggedFindingCount =
@@ -796,7 +1074,7 @@ export function IntakeDesk({
                       key={bill.id}
                       type="button"
                       onClick={() => handleLoadSample(bill)}
-                      className="group flex h-full flex-col rounded-2xl border border-rule bg-paper/45 p-3.5 text-left transition duration-200 hover:-translate-y-0.5 hover:border-stamp/45 hover:bg-card hover:shadow-[0_16px_32px_-24px_rgba(20,25,24,0.6)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stamp/40"
+                      className="group flex h-full w-full min-w-0 flex-col rounded-2xl border border-rule bg-paper/45 p-3.5 text-left transition duration-200 hover:-translate-y-0.5 hover:border-stamp/45 hover:bg-card hover:shadow-[0_16px_32px_-24px_rgba(20,25,24,0.6)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stamp/40"
                     >
                       <div className="flex items-center justify-between gap-2 border-b border-dashed border-rule pb-2.5">
                         <span className="mono-tabular text-[10.5px] font-medium uppercase tracking-[0.18em] text-stamp">
@@ -825,12 +1103,12 @@ export function IntakeDesk({
                         </div>
                       </div>
 
-                      <div className="mt-2.5 flex items-end justify-between gap-3">
-                        <div>
+                      <div className="mt-2.5 flex flex-wrap items-end justify-between gap-x-3 gap-y-2">
+                        <div className="min-w-0">
                           <p className="text-[9.5px] font-semibold uppercase tracking-[0.18em] text-ink-muted">
                             Total billed
                           </p>
-                          <p className="mono-tabular mt-0.5 text-[1.7rem] font-bold leading-none tracking-tight text-ink">
+                          <p className="mono-tabular mt-0.5 whitespace-nowrap text-[1.5rem] font-bold leading-none tracking-tight text-ink sm:text-[1.7rem]">
                             {formatCents(sumBilledCents(bill.items))}
                           </p>
                         </div>
@@ -994,12 +1272,45 @@ export function IntakeDesk({
                     </div>
                   </div>
 
+                  {fireworksConnected ? (
+                    <div className="mt-3 space-y-2">
+                      <p className="text-[11px] leading-5 text-ink-muted">
+                        Your bill stays on this device by default. Enabling
+                        optional Fireworks AI sends only the selected bill
+                        text/findings to Fireworks.
+                      </p>
+                      <details className="rounded-lg border border-rule bg-card/70">
+                        <summary className="cursor-pointer px-3 py-2 text-xs font-semibold text-ink">
+                          Preview extracted text
+                        </summary>
+                        <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words border-t border-rule px-3 py-2 font-mono text-[11px] leading-5 text-ink">
+                          {pendingScan.rawText.slice(0, 6000)}
+                          {pendingScan.rawText.length > 6000 ? "\n…" : ""}
+                        </pre>
+                      </details>
+                      <label className="flex cursor-pointer items-start gap-2 text-[11px] leading-5 text-ink-muted">
+                        <input
+                          type="checkbox"
+                          checked={aiConsent}
+                          onChange={(event) =>
+                            setAiConsent(event.target.checked)
+                          }
+                          className="mt-0.5 h-4 w-4 shrink-0 rounded border-rule accent-stamp"
+                        />
+                        <span>
+                          I consent to sending this extracted bill text to
+                          Fireworks AI for extraction.
+                        </span>
+                      </label>
+                    </div>
+                  ) : null}
+
                   <div className="mt-3 flex flex-wrap gap-2">
                     {fireworksConnected ? (
                       <button
                         type="button"
                         onClick={() => void handlePendingAiScan()}
-                        disabled={isBusy}
+                        disabled={isBusy || !aiConsent}
                         className="inline-flex items-center gap-2 rounded-lg border border-stamp bg-stamp px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-stamp/90 disabled:cursor-not-allowed disabled:opacity-60"
                       >
                         {isAiScanning ? (
@@ -1134,6 +1445,7 @@ export function IntakeDesk({
                   value={pasteText}
                   onChange={(event) => {
                     setPasteText(event.target.value);
+                    setAiConsent(false);
                     if (pasteError) {
                       setPasteError(null);
                     }
@@ -1161,6 +1473,30 @@ export function IntakeDesk({
 
                 <div className="mt-5">{nsaContextPanel}</div>
 
+                {fireworksConnected ? (
+                  <div className="mt-4 rounded-xl border border-amber/25 bg-amber-soft/35 p-3.5">
+                    <p className="text-[11px] leading-5 text-ink-muted">
+                      Your bill stays on this device by default. Enabling
+                      optional Fireworks AI sends only the selected bill
+                      text/findings to Fireworks.
+                    </p>
+                    <label className="mt-2 flex cursor-pointer items-start gap-2 text-[11px] leading-5 text-ink-muted">
+                      <input
+                        type="checkbox"
+                        checked={aiConsent}
+                        onChange={(event) =>
+                          setAiConsent(event.target.checked)
+                        }
+                        className="mt-0.5 h-4 w-4 shrink-0 rounded border-rule accent-stamp"
+                      />
+                      <span>
+                        I consent to sending this pasted bill text to Fireworks
+                        AI for extraction.
+                      </span>
+                    </label>
+                  </div>
+                ) : null}
+
                 <div className="mt-5 flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
                   <div>
                     <p className="max-w-xl text-xs leading-5 text-ink-muted">
@@ -1182,7 +1518,7 @@ export function IntakeDesk({
                       <button
                         type="button"
                         onClick={() => void handlePasteAiScan()}
-                        disabled={isAiScanning}
+                        disabled={isAiScanning || !aiConsent}
                         className="inline-flex items-center justify-center gap-2 rounded-lg border border-stamp bg-stamp px-5 py-3 text-sm font-semibold text-white shadow-[0_10px_24px_-16px_rgba(200,55,45,0.9)] transition hover:bg-stamp/90 disabled:cursor-not-allowed disabled:opacity-60"
                       >
                         {isAiScanning ? (
@@ -1246,14 +1582,16 @@ export function IntakeDesk({
           ) : null}
         </div>
       </section>
+      )}
 
       <p className="mt-7 flex items-center justify-center gap-2 text-center text-xs leading-5 text-ink-muted">
         <LockKeyhole
           className="h-3.5 w-3.5 shrink-0 text-verified"
           aria-hidden="true"
         />
-        No accounts, no uploads, no server-side storage. Everything runs in your
-        browser.
+        No accounts or server-side storage. Your bill stays on this device by
+        default; optional Fireworks AI sends only selected bill text/findings
+        when you consent.
       </p>
     </div>
   );

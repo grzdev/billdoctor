@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ActionKit } from "./components/ActionKit";
 import { AuditLedger } from "./components/AuditLedger";
 import { FireworksBoostBar } from "./components/FireworksBoostBar";
@@ -26,10 +26,29 @@ interface ActiveAuditContext {
   facilityInNetwork: boolean;
 }
 
+interface RemovedLineState {
+  item: BillLineItem;
+  index: number;
+  previousSelectedIds: Set<string>;
+}
+
+type ConfirmState =
+  | { kind: "landing" }
+  | { kind: "replace"; input: AuditBillInput; options?: AuditLaunchOptions };
+
 function scrollToTop() {
   if (typeof window !== "undefined") {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
+}
+
+function contextForReport(report: BillAuditReport): ActiveAuditContext {
+  return {
+    billTitle: report.billTitle,
+    facilityName: report.facilityName,
+    isEmergency: false,
+    facilityInNetwork: false,
+  };
 }
 
 export default function App() {
@@ -47,6 +66,9 @@ export default function App() {
   const [auditSourceNote, setAuditSourceNote] = useState<string | null>(null);
   const [aiModalOpen, setAiModalOpen] = useState(false);
   const [newBillModalOpen, setNewBillModalOpen] = useState(false);
+  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
+  const [removedLine, setRemovedLine] = useState<RemovedLineState | null>(null);
+  const removedTimerRef = useRef<number | null>(null);
 
   // Fireworks settings live in React state + this tab's sessionStorage only.
   const [fireworksApiKey, setFireworksApiKey] = useState(
@@ -64,7 +86,24 @@ export default function App() {
     writeSessionValue(SESSION_KEY_MODEL, fireworksModel);
   }, [fireworksModel]);
 
-  const handleAudit = (
+  useEffect(
+    () => () => {
+      if (removedTimerRef.current !== null) {
+        window.clearTimeout(removedTimerRef.current);
+      }
+    },
+    [],
+  );
+
+  const clearRemovedToast = () => {
+    if (removedTimerRef.current !== null) {
+      window.clearTimeout(removedTimerRef.current);
+      removedTimerRef.current = null;
+    }
+    setRemovedLine(null);
+  };
+
+  const applyAudit = (
     input: AuditBillInput,
     options?: AuditLaunchOptions,
   ) => {
@@ -84,14 +123,38 @@ export default function App() {
     setSessionId((current) => current + 1);
     setNewBillModalOpen(false);
     setAiModalOpen(false);
+    setConfirmState(null);
+    clearRemovedToast();
     scrollToTop();
+  };
+
+  const handleAudit = (
+    input: AuditBillInput,
+    options?: AuditLaunchOptions,
+  ) => {
+    // Never silently discard an active audit: ask before replacing it.
+    if (report) {
+      setConfirmState({ kind: "replace", input, options });
+      return;
+    }
+    applyAudit(input, options);
   };
 
   const handleOpenNewBill = () => {
     setNewBillModalOpen(true);
   };
 
-  const handleBrandClick = () => {
+  const handleNewBillModalClose = () => {
+    setConfirmState(null);
+    setNewBillModalOpen(false);
+  };
+
+  const handleKeepCurrentBill = () => {
+    setConfirmState(null);
+    setNewBillModalOpen(false);
+  };
+
+  const resetToLanding = () => {
     setReport(null);
     setAuditContext(null);
     setSelectedFindingIds(new Set());
@@ -99,7 +162,30 @@ export default function App() {
     setAuditSourceNote(null);
     setNewBillModalOpen(false);
     setAiModalOpen(false);
+    setConfirmState(null);
+    clearRemovedToast();
     scrollToTop();
+  };
+
+  const handleBrandClick = () => {
+    if (report) {
+      setConfirmState({ kind: "landing" });
+      return;
+    }
+    setNewBillModalOpen(false);
+    setAiModalOpen(false);
+    scrollToTop();
+  };
+
+  const handleConfirmDiscard = () => {
+    if (!confirmState) {
+      return;
+    }
+    if (confirmState.kind === "replace") {
+      applyAudit(confirmState.input, confirmState.options);
+      return;
+    }
+    resetToLanding();
   };
 
   const handleFireworksConnect = (apiKey: string, model: string) => {
@@ -150,41 +236,93 @@ export default function App() {
     );
   };
 
+  const handleSelectPricingOnly = () => {
+    if (!report) {
+      return;
+    }
+    setSelectedFindingIds(
+      new Set(
+        report.findings
+          .filter((finding) => finding.type === "markup")
+          .map((finding) => finding.id),
+      ),
+    );
+  };
+
+  const handleSelectBillingChecks = () => {
+    if (!report) {
+      return;
+    }
+    setSelectedFindingIds(
+      new Set(
+        report.findings
+          .filter((finding) => finding.type !== "markup")
+          .map((finding) => finding.id),
+      ),
+    );
+  };
+
   const handleClearAllFindings = () => {
     setSelectedFindingIds(new Set());
+  };
+
+  const reauditWithItems = (
+    items: BillLineItem[],
+    previousFindingIds: Set<string>,
+    preserveExistingSelection = true,
+  ) => {
+    if (!report) {
+      return null;
+    }
+    const context = auditContext ?? contextForReport(report);
+    const nextReport = auditBill({
+      ...context,
+      items,
+      importWarnings: report.importWarnings,
+      importExclusions: report.importExclusions,
+      totalBasis: report.totalBasis,
+    });
+    setReport(nextReport);
+    setSelectedFindingIds((current) => {
+      const next = new Set<string>();
+      for (const finding of nextReport.findings) {
+        if (
+          !previousFindingIds.has(finding.id) ||
+          (preserveExistingSelection && current.has(finding.id))
+        ) {
+          next.add(finding.id);
+        }
+      }
+      return next;
+    });
+    return nextReport;
   };
 
   const handleAddItem = (item: BillLineItem) => {
     if (!report) {
       return;
     }
-
-    const context: ActiveAuditContext = auditContext ?? {
-      billTitle: report.billTitle,
-      facilityName: report.facilityName,
-      isEmergency: false,
-      facilityInNetwork: false,
-    };
-
     const previousFindingIds = new Set(
       report.findings.map((finding) => finding.id),
     );
-    const nextReport = auditBill({
-      ...context,
-      items: [...report.items, item],
-    });
+    clearRemovedToast();
+    reauditWithItems([...report.items, item], previousFindingIds);
+  };
 
-    setReport(nextReport);
-    setSelectedFindingIds((current) => {
-      const next = new Set<string>();
-      for (const finding of nextReport.findings) {
-        // Keep existing toggles; select findings created by the new line.
-        if (!previousFindingIds.has(finding.id) || current.has(finding.id)) {
-          next.add(finding.id);
-        }
-      }
-      return next;
-    });
+  const handleUpdateItem = (updatedItem: BillLineItem) => {
+    if (!report) {
+      return;
+    }
+    const previousFindingIds = new Set(
+      report.findings.map((finding) => finding.id),
+    );
+    clearRemovedToast();
+    reauditWithItems(
+      report.items.map((item) =>
+        item.id === updatedItem.id ? updatedItem : item,
+      ),
+      previousFindingIds,
+    );
   };
 
   const handleRemoveItem = (itemId: string) => {
@@ -192,32 +330,65 @@ export default function App() {
       return;
     }
 
-    const context: ActiveAuditContext = auditContext ?? {
-      billTitle: report.billTitle,
-      facilityName: report.facilityName,
-      isEmergency: false,
-      facilityInNetwork: false,
-    };
+    const index = report.items.findIndex((item) => item.id === itemId);
+    const removedItem = index >= 0 ? report.items[index] : undefined;
+    if (!removedItem) {
+      return;
+    }
 
     const previousFindingIds = new Set(
       report.findings.map((finding) => finding.id),
     );
+    const previousSelectedIds = new Set(selectedFindingIds);
+
+    reauditWithItems(
+      report.items.filter((item) => item.id !== itemId),
+      previousFindingIds,
+    );
+
+    setRemovedLine({
+      item: removedItem,
+      index,
+      previousSelectedIds,
+    });
+    if (removedTimerRef.current !== null) {
+      window.clearTimeout(removedTimerRef.current);
+    }
+    removedTimerRef.current = window.setTimeout(() => {
+      setRemovedLine(null);
+      removedTimerRef.current = null;
+    }, 6500);
+  };
+
+  const handleUndoRemove = () => {
+    if (!report || !removedLine) {
+      return;
+    }
+
+    const nextItems = [...report.items];
+    const insertAt = Math.min(removedLine.index, nextItems.length);
+    nextItems.splice(insertAt, 0, removedLine.item);
+
+    const context = auditContext ?? contextForReport(report);
     const nextReport = auditBill({
       ...context,
-      items: report.items.filter((item) => item.id !== itemId),
+      items: nextItems,
+      importWarnings: report.importWarnings,
+      importExclusions: report.importExclusions,
+      totalBasis: report.totalBasis,
     });
-
     setReport(nextReport);
-    setSelectedFindingIds((current) => {
-      const next = new Set<string>();
-      for (const finding of nextReport.findings) {
-        if (!previousFindingIds.has(finding.id) || current.has(finding.id)) {
-          next.add(finding.id);
-        }
-      }
-      return next;
-    });
+    setSelectedFindingIds(
+      new Set(
+        Array.from(removedLine.previousSelectedIds).filter((id) =>
+          nextReport.findings.some((finding) => finding.id === id),
+        ),
+      ),
+    );
+    clearRemovedToast();
   };
+
+  const isLandingConfirm = confirmState?.kind === "landing";
 
   return (
     <div className="flex min-h-screen flex-col bg-paper text-ink">
@@ -240,8 +411,11 @@ export default function App() {
               onToggleFinding={handleToggleFinding}
               onSetFindingsSelected={handleSetFindingsSelected}
               onSelectAllFindings={handleSelectAllFindings}
+              onSelectPricingOnly={handleSelectPricingOnly}
+              onSelectBillingChecks={handleSelectBillingChecks}
               onClearAllFindings={handleClearAllFindings}
               onAddItem={handleAddItem}
+              onUpdateItem={handleUpdateItem}
               onRemoveItem={handleRemoveItem}
               scanTelemetry={scanTelemetry}
               sourceNote={auditSourceNote}
@@ -278,6 +452,22 @@ export default function App() {
         </div>
       </footer>
 
+      {removedLine ? (
+        <div
+          role="status"
+          className="fixed bottom-4 left-1/2 z-[90] flex -translate-x-1/2 items-center gap-3 rounded-full border border-white/15 bg-ink px-4 py-2.5 text-xs font-medium text-card shadow-2xl sm:text-sm"
+        >
+          <span>Line removed —</span>
+          <button
+            type="button"
+            onClick={handleUndoRemove}
+            className="rounded-full border border-white/20 bg-white/10 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-white/20"
+          >
+            Undo
+          </button>
+        </div>
+      ) : null}
+
       <Modal
         open={aiModalOpen}
         onClose={() => setAiModalOpen(false)}
@@ -295,7 +485,7 @@ export default function App() {
 
       <Modal
         open={newBillModalOpen}
-        onClose={() => setNewBillModalOpen(false)}
+        onClose={handleNewBillModalClose}
         title="Audit Another Bill"
         subtitle="Switch sample, upload a PDF/CSV, or paste a new bill — Cancel to keep your current audit"
         size="xl"
@@ -306,6 +496,54 @@ export default function App() {
           fireworksModel={fireworksModel}
           compact
         />
+        <div className="mt-4 flex items-center justify-end border-t border-rule pt-4">
+          <button
+            type="button"
+            onClick={handleKeepCurrentBill}
+            className="rounded-lg border border-rule bg-card px-4 py-2.5 text-sm font-semibold text-ink transition hover:border-stamp/40 hover:bg-paper"
+          >
+            Keep current bill
+          </button>
+        </div>
+      </Modal>
+
+      <Modal
+        open={confirmState !== null}
+        onClose={() => setConfirmState(null)}
+        title={
+          isLandingConfirm ? "Discard current audit?" : "Replace current audit?"
+        }
+        subtitle={
+          isLandingConfirm
+            ? "Returning to the landing screen will clear this bill and its selected findings."
+            : "Starting a new audit will replace the current bill and its selected findings. Choose Keep current bill to return to your audit."
+        }
+        size="md"
+      >
+        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <button
+            type="button"
+            onClick={() => {
+              if (isLandingConfirm) {
+                setConfirmState(null);
+              } else {
+                handleKeepCurrentBill();
+              }
+            }}
+            className="rounded-lg border border-rule bg-card px-4 py-2.5 text-sm font-semibold text-ink transition hover:border-stamp/40 hover:bg-paper"
+          >
+            Keep current bill
+          </button>
+          <button
+            type="button"
+            onClick={handleConfirmDiscard}
+            className="rounded-lg border border-stamp bg-stamp px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-stamp/90"
+          >
+            {isLandingConfirm
+              ? "Discard & return to landing"
+              : "Replace with new bill"}
+          </button>
+        </div>
       </Modal>
     </div>
   );

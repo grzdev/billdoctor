@@ -30,7 +30,7 @@ interface DisputedLine {
 const FINDING_TYPE_LABELS: Record<AuditFlagType, string> = {
   duplicate: "Duplicate charge",
   unbundling: "NCCI unbundling",
-  nsa: "No Surprises Act protection",
+  nsa: "Potential billing protection",
   markup: "Extreme chargemaster markup",
   upcoding: "Level-of-service upcoding review",
 };
@@ -188,6 +188,19 @@ export function generateDisputeLetter(
       ? itemBlocks.join("\n\n")
       : "No specific line items are currently selected. Please treat this letter as a request for a complete itemized UB-04 and a 30-day billing hold while I review the account.";
 
+  const importWarnings = report.importWarnings ?? [];
+  const importReviewSection =
+    importWarnings.length > 0
+      ? `IMPORT REVIEW NOTES\n\n${importWarnings.map((warning) => `- ${warning}`).join("\n")}\n\n`
+      : "";
+  const isReviewedSubtotal = report.totalBasis === "reviewed-subtotal";
+  const totalBasisPhrase = isReviewedSubtotal
+    ? `a reviewed subtotal of ${formatCents(totals.totalBilledCents)} (not a complete statement total)`
+    : `a total billed amount of ${formatCents(totals.totalBilledCents)}`;
+  const totalBasisLabel = isReviewedSubtotal
+    ? "Reviewed subtotal"
+    : "Total billed";
+
   return `${currentLetterDate()}
 
 ${patientName}
@@ -201,17 +214,17 @@ Re: Itemized Billing Dispute & Reduction Request — Account ${accountNumber}
 
 Dear Billing Department,
 
-I am writing to dispute the selected charges listed below on my itemized statement from ${report.facilityName}. I am requesting a reduction of ${formatCents(totals.totalFlaggedOverchargeCents)} and a corrected statement reflecting a fair target of ${formatCents(totals.totalFairTargetCents)} on a total billed amount of ${formatCents(totals.totalBilledCents)}.
+I am writing to dispute the selected charges listed below on my itemized statement from ${report.facilityName}. I am requesting a reduction of ${formatCents(totals.totalFlaggedOverchargeCents)} and a corrected statement reflecting a fair target of ${formatCents(totals.totalFairTargetCents)} on ${totalBasisPhrase}.
 
 Each item below identifies the exact CPT/HCPCS code, date of service, billed amount, fair target, reduction requested, and supporting citation.
 
-DISPUTED ITEMS
+${importReviewSection}DISPUTED ITEMS
 
 ${disputedItemsSection}
 
 SUMMARY
 
-Total billed: ${formatCents(totals.totalBilledCents)}
+${totalBasisLabel}: ${formatCents(totals.totalBilledCents)}
 Total disputed reduction requested: ${formatCents(totals.totalFlaggedOverchargeCents)}
 Fair target after selected reductions: ${formatCents(totals.totalFairTargetCents)}
 Selected findings: ${selectedFindingCount} across ${disputedLines.length} line item${disputedLines.length === 1 ? "" : "s"}
@@ -281,16 +294,19 @@ export function generatePhoneScript(
       "These are repeat charges for the same CPT and date without a distinct-service modifier; please remove the repeats.",
     unbundling:
       "These component charges are included in a same-day parent service under NCCI; please remove the separate component charges.",
-    nsa: "This out-of-network charge is protected by the federal No Surprises Act; my responsibility is limited to in-network cost sharing.",
+    nsa: "This out-of-network charge may be protected by the federal No Surprises Act; if it applies, my responsibility may be limited to in-network cost sharing. Please verify eligibility and coverage with my health plan.",
     markup:
       "These charges are far above the CMS Medicare reference benchmark; I'm asking for no more than 200% of Medicare.",
     upcoding:
       "I'm asking for the itemized UB-04 and physician documentation supporting Level 5 rather than Level 4.",
   };
 
-  const talkingPoints: string[] = [
-    `Bottom line: The statement bills ${formatCents(totalBilled)}. I'm disputing ${formatCents(totalReduction)} and asking for a corrected fair target of ${formatCents(totalFairTarget)}. I have the line-item detail and citations in front of me.`,
-  ];
+  const isReviewedSubtotal = report.totalBasis === "reviewed-subtotal";
+  const bottomLine = isReviewedSubtotal
+    ? `Bottom line: The reviewed charges total ${formatCents(totalBilled)} (a subtotal, not a complete statement total). I'm disputing ${formatCents(totalReduction)} and asking for a corrected negotiation target of ${formatCents(totalFairTarget)}. I have the line-item detail and citations in front of me.`
+    : `Bottom line: The statement bills ${formatCents(totalBilled)}. I'm disputing ${formatCents(totalReduction)} and asking for a corrected negotiation target of ${formatCents(totalFairTarget)}. I have the line-item detail and citations in front of me.`;
+
+  const talkingPoints: string[] = [bottomLine];
 
   for (const type of FINDING_TYPE_ORDER) {
     const lines = winningLinesByType.get(type);
@@ -330,6 +346,13 @@ export function generatePhoneScript(
     );
   }
 
+  const importWarnings = report.importWarnings ?? [];
+  if (importWarnings.length > 0) {
+    talkingPoints.push(
+      `Import review notes: ${importWarnings.join(" ")}`,
+    );
+  }
+
   talkingPoints.push(
     `Please put the ${formatCents(totalReduction)} disputed amount on a 30-day billing hold and send the complete itemized UB-04 with revenue codes, CPT/HCPCS codes, modifiers, units, and dates of service.`,
   );
@@ -366,7 +389,7 @@ export function generatePhoneScript(
     const item = itemById.get(nsaFinding.lineItemId);
     rebuttals.push({
       objection: "The provider is out-of-network, so you owe the balance.",
-      response: `The out-of-network charge for CPT ${item?.cptCode ?? "the service"} on ${item?.serviceDate || "this visit"} is protected by the federal No Surprises Act (45 CFR § 149). My cost sharing is limited to in-network levels; please remove the balance from my account and route it to my health plan.`,
+      response: `I believe the out-of-network charge for CPT ${item?.cptCode ?? "the service"} on ${item?.serviceDate || "this visit"} may be protected by the federal No Surprises Act (45 CFR § 149). If it applies, my cost sharing is limited to in-network levels. Please verify eligibility and coverage with my health plan, remove the balance from my account, and route it to my plan.`,
     });
   }
 
@@ -449,6 +472,13 @@ export function buildAuditReceiptJson(
     disclaimer: BENCHMARK_DISCLAIMER,
     calculationNote:
       "Selected totals apply the single highest reduction per line item; overlapping findings on the same line are not added together.",
+    totalBasis: report.totalBasis ?? "complete-statement",
+    totalBasisLabel:
+      report.totalBasis === "reviewed-subtotal"
+        ? "Reviewed subtotal (not a complete statement total)"
+        : "Complete statement total",
+    importWarnings: report.importWarnings ?? [],
+    importExclusions: report.importExclusions ?? [],
     bill: {
       title: report.billTitle,
       facilityName: report.facilityName,

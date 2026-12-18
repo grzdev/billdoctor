@@ -51,7 +51,7 @@ function buildReplyAndTip(
     case "nsa":
       return {
         reply: `The ${code} provider is out-of-network, so the ${billed} balance is your responsibility.`,
-        coachingTip: `Explain that this was emergency care at an in-network hospital (or an out-of-network ancillary service at an in-network facility). Under 45 CFR §§ 149.110/149.410/149.420 and PHS Act § 2799A-1, cost sharing is limited to in-network levels — ask them to bill your health plan and remove the balance.`,
+        coachingTip: `Explain that this may be emergency care at an in-network hospital (or an out-of-network ancillary service at an in-network facility). Under 45 CFR §§ 149.110/149.410/149.420 and PHS Act § 2799A-1, if the No Surprises Act applies, cost sharing is generally limited to in-network levels — ask them to verify eligibility and coverage with your insurer, bill your health plan, and remove the balance.`,
       };
     case "upcoding":
       return {

@@ -105,12 +105,12 @@ export function Header({
           type="button"
           onClick={onBrandClick}
           aria-label="BillDoctor — return to landing screen"
-          className="flex min-w-0 shrink items-center gap-1.5 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-stamp/40 sm:gap-2.5"
+          className="flex min-w-0 shrink items-center gap-1 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-stamp/40 sm:gap-2.5"
         >
-          <BrandStamp className="h-7 w-7 shrink-0 sm:h-10 sm:w-10" />
+          <BrandStamp className="h-6 w-6 shrink-0 sm:h-10 sm:w-10" />
           <span className="min-w-0">
             <span className="flex items-baseline gap-2">
-              <span className="whitespace-nowrap font-serif text-[17px] font-semibold leading-none tracking-[-0.03em] text-ink sm:text-2xl">
+              <span className="whitespace-nowrap font-serif text-[15px] font-semibold leading-none tracking-[-0.03em] text-ink sm:text-2xl">
                 BillDoctor
               </span>
               <span className="hidden text-[10px] font-semibold uppercase tracking-[0.22em] text-stamp sm:inline">
@@ -142,7 +142,9 @@ export function Header({
             <span aria-hidden="true" className="text-[11px] leading-none">
               ✦
             </span>
-            <span>AI Boost · {fireworksConnected ? "Live" : "Local"}</span>
+            <span className="hidden min-[375px]:inline">
+              AI Boost · {fireworksConnected ? "Live" : "Local"}
+            </span>
             <span
               className={`h-1.5 w-1.5 rounded-full ${
                 fireworksConnected ? "bg-verified" : "bg-amber"

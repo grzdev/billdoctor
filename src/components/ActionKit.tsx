@@ -56,30 +56,35 @@ type CopyTarget = "letter" | "json";
 const ACTION_TABS: Array<{
   id: ActionTab;
   label: string;
+  shortLabel: string;
   hint: string;
   icon: typeof Mail;
 }> = [
   {
     id: "letter",
     label: "Dispute Letter",
+    shortLabel: "Dispute Letter",
     hint: "Editable & printable",
     icon: Mail,
   },
   {
     id: "phone",
     label: "3-Min Phone Script",
+    shortLabel: "Phone Script",
     hint: "Talking points & rebuttals",
     icon: Phone,
   },
   {
     id: "json",
     label: "Audit JSON",
+    shortLabel: "Audit JSON",
     hint: "Portable receipt",
     icon: FileJson,
   },
   {
     id: "rehearsal",
     label: "Live Call Rehearsal",
+    shortLabel: "Live Rehearsal",
     hint: "Practice the billing call",
     icon: Headset,
   },
@@ -329,8 +334,10 @@ function CallRehearsal({
   const [isSending, setIsSending] = useState(false);
   const [rehearsalError, setRehearsalError] = useState<string | null>(null);
   const [demoTurnIndex, setDemoTurnIndex] = useState(0);
+  const [consentToSend, setConsentToSend] = useState(false);
   const nextIdRef = useRef(1);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const canSend = !connected || consentToSend;
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -361,6 +368,7 @@ function CallRehearsal({
     setRehearsalError(null);
     setDemoTurnIndex(0);
     setIsSending(false);
+    setConsentToSend(false);
     nextIdRef.current = 1;
   };
 
@@ -373,6 +381,13 @@ function CallRehearsal({
     setRehearsalError(null);
 
     if (connected) {
+      if (!consentToSend) {
+        setRehearsalError(
+          "Check the consent box to allow sending the privacy-minimized rehearsal context to Fireworks AI.",
+        );
+        return;
+      }
+
       const history: FireworksChatMessage[] = messages
         .filter((message) => message.mode !== "greeting")
         .map((message) => ({
@@ -482,7 +497,7 @@ function CallRehearsal({
         {connected ? (
           <span className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-full border border-verified/25 bg-verified-soft px-3 py-1.5 text-[11px] font-semibold text-verified lg:self-auto">
             <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-            Fireworks live · {shortModelName(fireworksModel)}
+            Live Fireworks Inference · {shortModelName(fireworksModel)}
           </span>
         ) : (
           <div className="inline-flex shrink-0 flex-wrap items-center gap-1.5 self-start rounded-full border border-amber/30 bg-amber-soft py-1 pl-3 pr-1 text-[11px] font-semibold text-amber lg:self-auto">
@@ -507,8 +522,8 @@ function CallRehearsal({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rule pb-3">
             <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-ink-muted">
               {connected
-                ? "Live call · Fireworks Open-Weight"
-                : "Practice call · selected findings"}
+                ? "Live Fireworks inference · privacy-minimized"
+                : "Demo rehearsal · selected findings"}
             </p>
             <button
               type="button"
@@ -519,6 +534,29 @@ function CallRehearsal({
               Restart
             </button>
           </div>
+
+          {connected ? (
+            <label className="mt-3 flex cursor-pointer items-start gap-2.5 rounded-lg border border-amber/25 bg-amber-soft/45 px-3 py-2.5 text-[11px] leading-5 text-ink-muted">
+              <input
+                type="checkbox"
+                checked={consentToSend}
+                onChange={(event) => {
+                  setConsentToSend(event.target.checked);
+                  if (event.target.checked) setRehearsalError(null);
+                }}
+                className="mt-0.5 h-4 w-4 shrink-0 rounded border-rule accent-stamp"
+              />
+              <span>
+                <strong className="font-semibold text-ink">
+                  Consent to send selected findings to Fireworks:
+                </strong>{" "}
+                Your bill stays on this device by default. Enabling optional
+                Fireworks AI sends only the selected bill text/findings to
+                Fireworks. I agree to send this privacy-minimized rehearsal
+                context for live inference.
+              </span>
+            </label>
+          ) : null}
 
           <div
             aria-live="polite"
@@ -579,15 +617,17 @@ function CallRehearsal({
               onChange={(event) => setInput(event.target.value)}
               placeholder={
                 connected
-                  ? "Say something to the billing desk…"
+                  ? consentToSend
+                    ? "Say something to the billing desk…"
+                    : "Check consent above to enable live Fireworks inference…"
                   : "Practice your response to the objection…"
               }
-              disabled={isSending}
+              disabled={isSending || !canSend}
               className={`${INPUT_CLASS} min-w-0 flex-1`}
             />
             <button
               type="submit"
-              disabled={isSending || input.trim().length === 0}
+              disabled={isSending || !canSend || input.trim().length === 0}
               className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border border-ink bg-ink px-4 py-2.5 text-sm font-semibold text-card transition hover:bg-ink/90 disabled:cursor-not-allowed disabled:opacity-45"
             >
               {isSending ? (
@@ -614,7 +654,7 @@ function CallRehearsal({
                   key={prompt}
                   type="button"
                   onClick={() => void handleSend(prompt)}
-                  disabled={isSending}
+                  disabled={isSending || !canSend}
                   className="rounded-lg border border-rule bg-card px-3 py-2 text-left text-xs leading-5 text-ink transition hover:border-stamp/40 hover:bg-paper disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {prompt}
@@ -661,6 +701,7 @@ export function ActionKit({
     report.items.find((item) => item.serviceDate)?.serviceDate ?? "";
 
   const [activeTab, setActiveTab] = useState<ActionTab>("letter");
+  const [showLetterPreview, setShowLetterPreview] = useState(false);
   const [patientName, setPatientName] = useState("");
   const [accountNumber, setAccountNumber] = useState("");
   const [visitDate, setVisitDate] = useState(initialVisitDate);
@@ -682,6 +723,7 @@ export function ActionKit({
   const selectedFindingCount = report.findings.filter((finding) =>
     selectedFindingIds.has(finding.id),
   ).length;
+  const hasSelectedFindings = selectedFindingCount > 0;
 
   const effectiveFacility = facilityName.trim() || report.facilityName;
   const letterReport = useMemo(
@@ -720,6 +762,9 @@ export function ActionKit({
   };
 
   const handleCopy = async (text: string, target: CopyTarget) => {
+    if (target === "letter" && !hasSelectedFindings) {
+      return;
+    }
     const copied = await copyTextToClipboard(text);
     if (copied) {
       showCopied(target);
@@ -735,6 +780,9 @@ export function ActionKit({
   };
 
   const handleDownloadLetter = () => {
+    if (!hasSelectedFindings) {
+      return;
+    }
     downloadTextFile(
       "billdoctor-dispute-letter.txt",
       letterText,
@@ -751,18 +799,34 @@ export function ActionKit({
   };
 
   const handlePrint = () => {
+    if (!hasSelectedFindings) {
+      return;
+    }
     if (typeof window !== "undefined") {
       window.print();
     }
   };
 
   const printPortal =
-    typeof document !== "undefined"
+    hasSelectedFindings && typeof document !== "undefined"
       ? createPortal(
           <div id="dispute-letter-print">{letterText}</div>,
           document.body,
         )
       : null;
+
+  const emptySelectionGuard = (message: string) => (
+    <div
+      role="status"
+      className="flex items-start gap-2.5 rounded-xl border border-amber/30 bg-amber-soft/60 px-4 py-3.5 text-sm leading-6 text-ink"
+    >
+      <AlertCircle
+        className="mt-0.5 h-4 w-4 shrink-0 text-amber"
+        aria-hidden="true"
+      />
+      <p>{message}</p>
+    </div>
+  );
 
   return (
     <>
@@ -796,7 +860,7 @@ export function ActionKit({
             <div
               role="tablist"
               aria-label="Dispute action kit"
-              className="flex flex-nowrap items-center gap-1 overflow-x-auto rounded-lg border border-rule bg-paper/80 p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              className="grid grid-cols-2 gap-1 rounded-lg border border-rule bg-paper/80 p-1 sm:flex sm:flex-nowrap sm:items-center sm:overflow-x-auto sm:[scrollbar-width:none] sm:[&::-webkit-scrollbar]:hidden"
             >
               {ACTION_TABS.map((tab) => {
                 const Icon = tab.icon;
@@ -814,7 +878,7 @@ export function ActionKit({
                       setActiveTab(tab.id);
                       setCopyError(null);
                     }}
-                    className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-2 text-xs font-semibold outline-none focus-visible:ring-2 focus-visible:ring-stamp/40 ${
+                    className={`inline-flex w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-2 text-[11px] font-semibold outline-none focus-visible:ring-2 focus-visible:ring-stamp/40 sm:w-auto sm:shrink-0 sm:px-2.5 sm:text-xs ${
                       isActive
                         ? "border-rule bg-card text-ink shadow-sm"
                         : "border-transparent bg-transparent text-ink-muted hover:bg-card/55 hover:text-ink"
@@ -826,7 +890,8 @@ export function ActionKit({
                       }`}
                       aria-hidden="true"
                     />
-                    {tab.label}
+                    <span className="sm:hidden">{tab.shortLabel}</span>
+                    <span className="hidden sm:inline">{tab.label}</span>
                   </button>
                 );
               })}
@@ -937,7 +1002,8 @@ export function ActionKit({
                     <button
                       type="button"
                       onClick={() => void handleCopy(letterText, "letter")}
-                      className="inline-flex items-center gap-2 rounded-lg border border-ink bg-ink px-4 py-2.5 text-sm font-semibold text-card transition hover:bg-ink/90"
+                      disabled={!hasSelectedFindings}
+                      className="inline-flex items-center gap-2 rounded-lg border border-ink bg-ink px-4 py-2.5 text-sm font-semibold text-card transition hover:bg-ink/90 disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       {copiedTarget === "letter" ? (
                         <Check className="h-4 w-4" aria-hidden="true" />
@@ -950,7 +1016,8 @@ export function ActionKit({
                     <button
                       type="button"
                       onClick={handleDownloadLetter}
-                      className="inline-flex items-center gap-2 rounded-lg border border-rule bg-card px-4 py-2.5 text-sm font-semibold text-ink transition hover:border-stamp/40 hover:bg-paper"
+                      disabled={!hasSelectedFindings}
+                      className="inline-flex items-center gap-2 rounded-lg border border-rule bg-card px-4 py-2.5 text-sm font-semibold text-ink transition hover:border-stamp/40 hover:bg-paper disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       <Download className="h-4 w-4" aria-hidden="true" />
                       Download .txt
@@ -959,12 +1026,19 @@ export function ActionKit({
                     <button
                       type="button"
                       onClick={handlePrint}
-                      className="inline-flex items-center gap-2 rounded-lg border border-stamp/30 bg-stamp-soft px-4 py-2.5 text-sm font-semibold text-stamp transition hover:border-stamp/50 hover:bg-stamp-soft/70"
+                      disabled={!hasSelectedFindings}
+                      className="inline-flex items-center gap-2 rounded-lg border border-stamp/30 bg-stamp-soft px-4 py-2.5 text-sm font-semibold text-stamp transition hover:border-stamp/50 hover:bg-stamp-soft/70 disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       <Printer className="h-4 w-4" aria-hidden="true" />
                       Print / Save PDF
                     </button>
                   </div>
+
+                  {!hasSelectedFindings
+                    ? emptySelectionGuard(
+                        "Select at least one finding in the Audit Ledger to generate a dispute letter. Zero-dollar letters are disabled.",
+                      )
+                    : null}
 
                   <div aria-live="polite" className="min-h-0">
                     {copiedTarget === "letter" ? (
@@ -997,19 +1071,53 @@ export function ActionKit({
                 </div>
 
                 <div className="min-w-0">
-                  <div className="flex items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="font-serif text-xl font-medium text-ink">
                       Letter preview
                     </h3>
-                    <span className="mono-tabular text-[11px] text-ink-muted">
-                      Live preview
-                    </span>
+                    {hasSelectedFindings ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setShowLetterPreview((current) => !current)
+                        }
+                        aria-expanded={showLetterPreview}
+                        className="rounded-lg border border-rule bg-card px-3 py-1.5 text-xs font-semibold text-ink transition hover:border-stamp/40 hover:bg-paper"
+                      >
+                        {showLetterPreview
+                          ? "Hide full letter preview"
+                          : "Show full letter preview"}
+                      </button>
+                    ) : (
+                      <span className="mono-tabular text-[11px] text-ink-muted">
+                        Awaiting selection
+                      </span>
+                    )}
                   </div>
-                  <div className="mt-3 rounded-xl border border-rule bg-white p-5 shadow-inner sm:p-8">
-                    <pre className="whitespace-pre-wrap break-words font-serif text-[14.5px] leading-7 text-ink">
-                      {letterText}
-                    </pre>
-                  </div>
+
+                  {!hasSelectedFindings ? (
+                    <div className="mt-3 rounded-xl border border-dashed border-rule bg-paper/35 p-6 text-sm leading-6 text-ink-muted">
+                      Select at least one finding in the Audit Ledger to build
+                      the letter. The preview and export actions stay disabled
+                      until a finding is selected.
+                    </div>
+                  ) : showLetterPreview ? (
+                    <div className="mt-3 rounded-xl border border-rule bg-white p-5 shadow-inner sm:p-8">
+                      <pre className="whitespace-pre-wrap break-words font-serif text-[14.5px] leading-7 text-ink">
+                        {letterText}
+                      </pre>
+                    </div>
+                  ) : (
+                    <div className="mt-3 rounded-xl border border-dashed border-rule bg-paper/35 p-6 text-sm leading-6 text-ink-muted">
+                      Full letter preview is hidden by default to keep this page
+                      short. Use{" "}
+                      <strong className="font-semibold text-ink">
+                        Show full letter preview
+                      </strong>{" "}
+                      to read every finding, or copy, download, or print the
+                      letter directly.
+                    </div>
+                  )}
                 </div>
               </div>
             ) : null}
@@ -1021,7 +1129,13 @@ export function ActionKit({
                 role="tabpanel"
                 aria-labelledby="action-tab-phone"
               >
-                <PhoneScriptView script={phoneScript} />
+                {hasSelectedFindings ? (
+                  <PhoneScriptView script={phoneScript} />
+                ) : (
+                  emptySelectionGuard(
+                    "Select at least one finding in the Audit Ledger to generate the 3-minute phone script. Zero-dollar call requests are disabled.",
+                  )
+                )}
               </div>
             ) : null}
 
@@ -1102,14 +1216,20 @@ export function ActionKit({
                 role="tabpanel"
                 aria-labelledby="action-tab-rehearsal"
               >
-                <CallRehearsal
-                  key={`${report.items.length}:${fireworksApiKey ? "live" : "demo"}:${fireworksModel}:${Array.from(selectedFindingIds).sort().join("|")}`}
-                  report={report}
-                  selectedFindingIds={selectedFindingIds}
-                  fireworksApiKey={fireworksApiKey}
-                  fireworksModel={fireworksModel}
-                  onOpenAiBoost={onOpenAiBoost}
-                />
+                {hasSelectedFindings ? (
+                  <CallRehearsal
+                    key={`${report.items.length}:${fireworksApiKey ? "live" : "demo"}:${fireworksModel}:${Array.from(selectedFindingIds).sort().join("|")}`}
+                    report={report}
+                    selectedFindingIds={selectedFindingIds}
+                    fireworksApiKey={fireworksApiKey}
+                    fireworksModel={fireworksModel}
+                    onOpenAiBoost={onOpenAiBoost}
+                  />
+                ) : (
+                  emptySelectionGuard(
+                    "Select at least one finding in the Audit Ledger to start the call rehearsal. Zero-dollar rehearsal prompts are disabled.",
+                  )
+                )}
               </div>
             ) : null}
           </div>

@@ -356,8 +356,12 @@ describe("runBillingDeskTurn", () => {
     const systemPrompt = body.messages[0]?.content ?? "";
     expect(body.messages[0]?.role).toBe("system");
     expect(systemPrompt).toContain("billing department representative");
-    expect(systemPrompt).toContain(report.billTitle);
-    expect(systemPrompt).toContain(report.facilityName);
+    // Privacy-minimized rehearsal context: no facility, bill title, dates, or descriptions.
+    expect(systemPrompt).not.toContain(report.billTitle);
+    expect(systemPrompt).not.toContain(report.facilityName);
+    expect(systemPrompt).not.toContain("2025-03-14");
+    expect(systemPrompt).not.toContain("CT head without contrast");
+    expect(systemPrompt).not.toContain("Emergency department visit");
     expect(systemPrompt).toContain("70450");
     expect(systemPrompt).toContain("99285");
     expect(systemPrompt).toContain(formatCents(totals.totalFlaggedOverchargeCents));

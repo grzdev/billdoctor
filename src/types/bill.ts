@@ -76,6 +76,21 @@ export interface SampleBill {
   items: BillLineItem[];
 }
 
+export interface ImportExclusion {
+  /** Why the line is excluded from the audited charges. */
+  kind:
+    | "excluded-charge"
+    | "credit"
+    | "unrecognized"
+    | "dismissed-unrecognized";
+  description: string;
+  /** Signed integer cents (credits are negative). */
+  amountCents: number;
+  reason?: string;
+}
+
+export type TotalBasis = "complete-statement" | "reviewed-subtotal";
+
 export interface BillAuditReport {
   billTitle: string;
   facilityName: string;
@@ -87,4 +102,17 @@ export interface BillAuditReport {
   totalFairTargetCents: number;
   /** Sum of estimatedOverchargeCents across all findings, in integer cents. */
   totalFlaggedOverchargeCents: number;
+  /**
+   * Plain-English warnings carried from Import Review (excluded credits,
+   * unrecognized lines, or intentionally excluded charges). Preserved in
+   * generated letters, phone scripts, and JSON receipts.
+   */
+  importWarnings?: string[];
+  /** Structured record of excluded credits, unrecognized lines, and dismissed items. */
+  importExclusions?: ImportExclusion[];
+  /**
+   * Whether the audited total is a complete statement total or only a reviewed
+   * subtotal of the charges included after Import Review.
+   */
+  totalBasis?: TotalBasis;
 }

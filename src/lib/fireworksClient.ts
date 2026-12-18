@@ -620,29 +620,35 @@ function buildRehearsalSystemPrompt(
     selectedFindingIds.has(finding.id),
   );
 
+  const typeLabels: Record<AuditFinding["type"], string> = {
+    duplicate: "Duplicate charge",
+    unbundling: "NCCI unbundling",
+    nsa: "Potential billing protection",
+    markup: "Chargemaster markup",
+    upcoding: "Level 5 ER upcoding review",
+  };
+
   const findingLines = selectedFindings.map((finding) => {
     const item = itemById.get(finding.lineItemId);
     const code = item?.cptCode ?? "unknown";
-    const date = item?.serviceDate || "date not stated";
-    const description = item?.description ?? "service";
     const billed = formatCents(item?.billedCents ?? 0);
-    return `- [${finding.type}, ${finding.severity}] CPT ${code} on ${date} | ${description} | billed ${billed} | finding fair target ${formatCents(finding.fairTargetCents)} | standalone reduction ${formatCents(finding.estimatedOverchargeCents)} | ${finding.title} | Citation: ${finding.citation}`;
+    return `- [${finding.type}, ${finding.severity}] CPT ${code} | billed ${billed} | finding target ${formatCents(finding.fairTargetCents)} | standalone reduction ${formatCents(finding.estimatedOverchargeCents)} | ${typeLabels[finding.type]} | Citation: ${finding.citation}`;
   });
 
   return `You are role-playing a hospital billing department representative during a live phone-call rehearsal. The caller is a patient practicing how to dispute selected charges on a hospital bill.
 
-Stay in character as a realistic, polite, sometimes skeptical billing representative. Do not give legal advice. Use ONLY the bill facts and selected findings below; never invent charges, CPT codes, discounts, policies, or promises. Keep replies concise and phone-appropriate (2–4 sentences). Push back realistically on early turns, ask for specifics, and engage with the caller's citations. If the caller asks for a supervisor, a 30-day billing hold, an itemized UB-04, or written confirmation, respond realistically without immediately conceding every point.
+Stay in character as a realistic, polite, sometimes skeptical billing representative. Do not give legal advice. Use ONLY the bill facts and selected findings below; never invent charges, CPT codes, discounts, policies, or promises. Keep replies concise and phone-appropriate (2-4 sentences). Push back realistically on early turns, ask for specifics, and engage with the caller's citations. If the caller asks for a supervisor, a 30-day billing hold, an itemized UB-04, or written confirmation, respond realistically without immediately conceding every point.
 
-BILL CONTEXT
-Facility: ${report.facilityName}
-Statement: ${report.billTitle}
+PRIVACY-MINIMIZED BILL CONTEXT
 Total billed: ${formatCents(totals.totalBilledCents)}
-Caller's selected disputed reduction: ${formatCents(totals.totalFlaggedOverchargeCents)}
-Caller's target fair total: ${formatCents(totals.totalFairTargetCents)}
+Caller's selected amount to question: ${formatCents(totals.totalFlaggedOverchargeCents)}
+Caller's illustrative negotiation target: ${formatCents(totals.totalFairTargetCents)}
 Selected findings (${selectedFindings.length}):
 ${findingLines.length > 0 ? findingLines.join("\n") : "- No findings selected; the caller may ask general billing questions."}
 
-Note: selected findings can overlap on the same line; the disputed reduction above already applies only the single highest reduction per line. Do not add overlapping reductions together.`;
+Privacy rules: do not ask for or repeat filenames, facility names, service dates, or service descriptions. Refer to charges only by CPT code and dollar amounts.
+
+Note: selected findings can overlap on the same line; the amount to question above already applies only the single highest reduction per line. Do not add overlapping reductions together.`;
 }
 
 /**

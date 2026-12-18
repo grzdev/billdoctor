@@ -10,6 +10,7 @@ import {
   Flag,
   Info,
   ListChecks,
+  Pencil,
   Plus,
   ReceiptText,
   Scale,
@@ -41,12 +42,18 @@ interface AuditLedgerProps {
   onToggleFinding: (findingId: string) => void;
   onSetFindingsSelected: (findingIds: string[], selected: boolean) => void;
   onSelectAllFindings: () => void;
+  onSelectPricingOnly: () => void;
+  onSelectBillingChecks: () => void;
   onClearAllFindings: () => void;
   onAddItem: (item: BillLineItem) => void;
+  onUpdateItem: (item: BillLineItem) => void;
   onRemoveItem: (itemId: string) => void;
   scanTelemetry?: ScanTelemetry | null;
   sourceNote?: string | null;
 }
+
+type ProviderTypeValue = "" | "facility" | "physician" | "ancillary";
+type NetworkStatusValue = "unknown" | "in" | "out";
 
 type LedgerFilter = "all" | "flagged" | AuditFlagType;
 
@@ -99,7 +106,7 @@ const FLAG_PILLS: Record<
     className: "border-stamp/40 bg-stamp-soft text-stamp",
   },
   nsa: {
-    label: "NSA PROTECTED",
+    label: "POTENTIAL BILLING PROTECTION",
     className: "border-stamp bg-stamp text-white",
   },
 };
@@ -107,6 +114,11 @@ const FLAG_PILLS: Record<
 const FAIR_PILL = {
   label: "FAIR",
   className: "border-verified/35 bg-verified-soft text-verified",
+};
+
+const NO_REFERENCE_PILL = {
+  label: "NO REFERENCE AVAILABLE",
+  className: "border-rule bg-paper/70 text-ink-muted",
 };
 
 const RATE_SETTING_LABELS: Record<BenchmarkRateSetting, string> = {
@@ -145,8 +157,17 @@ function formatModifiers(item: BillLineItem): string {
     : "";
 }
 
-function FlagPill({ type }: { type: AuditFlagType | "fair" }) {
-  const config = type === "fair" ? FAIR_PILL : FLAG_PILLS[type];
+function FlagPill({
+  type,
+}: {
+  type: AuditFlagType | "fair" | "no-reference";
+}) {
+  const config =
+    type === "fair"
+      ? FAIR_PILL
+      : type === "no-reference"
+        ? NO_REFERENCE_PILL
+        : FLAG_PILLS[type];
   return (
     <span
       className={`inline-flex items-center rounded-[3px] border-2 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.1em] shadow-[inset_0_0_0_1px_rgba(255,253,249,0.55)] ${config.className}`}
@@ -268,6 +289,20 @@ function RedPenDetailPanel({
     1,
   );
 
+  // Which selected finding actually contributes this line's capped reduction?
+  let appliedFindingId: string | null = null;
+  let appliedReduction = -1;
+  for (const finding of findings) {
+    if (!selectedFindingIds.has(finding.id)) {
+      continue;
+    }
+    const reduction = findingReduction(finding, item.billedCents);
+    if (reduction > appliedReduction) {
+      appliedReduction = reduction;
+      appliedFindingId = finding.id;
+    }
+  }
+
   return (
     <div className="rounded-xl border border-l-4 border-stamp/20 border-l-stamp bg-card p-4 sm:p-5">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -320,6 +355,11 @@ function RedPenDetailPanel({
                       >
                         {finding.severity} severity
                       </span>
+                      {findings.length > 1 && appliedFindingId === finding.id ? (
+                        <span className="rounded-full border border-verified/25 bg-verified-soft px-2 py-0.5 text-[9px] font-semibold uppercase tracking-[0.08em] text-verified">
+                          Applied to total
+                        </span>
+                      ) : null}
                       <span className="mono-tabular ml-auto text-xs font-semibold text-ink">
                         −{formatCents(reduction)}
                       </span>
@@ -354,8 +394,8 @@ function RedPenDetailPanel({
         <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-verified/25 bg-verified-soft p-3.5 text-sm leading-6 text-verified">
           <Check className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
           <p>
-            No red-pen findings on this line. The billed charge sits at or below
-            the audit thresholds; the benchmark comparison is shown for
+            No billing-check findings on this line. The billed charge sits at or
+            below the audit thresholds; the benchmark comparison is shown for
             reference.
           </p>
         </div>
@@ -383,7 +423,7 @@ function RedPenDetailPanel({
                 tone="verified"
               />
               <ComparisonBar
-                label="2× Fair Target"
+                label="2× Negotiation Target"
                 valueCents={fairTarget2x}
                 maxCents={maxValue}
                 tone="amber"
@@ -400,8 +440,8 @@ function RedPenDetailPanel({
 
         <p className="mt-2.5 text-[11px] leading-5 text-ink-muted">
           Bars are scaled to the largest value on this line. The 2× marker is
-          the commercial fair target used for markup and NSA findings, not a
-          Medicare payment.
+          the commercial negotiation target used for markup and potential
+          billing protection findings, not a Medicare payment.
         </p>
       </div>
     </div>
@@ -468,6 +508,10 @@ function SummaryCard({
   );
 }
 
+function formatCentsForInput(cents: number): string {
+  return `${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, "0")}`;
+}
+
 function parseBilledDollars(raw: string): number | null {
   const cleaned = raw.trim().replace(/[$,\s]/g, "");
   if (!/^\d+(?:\.\d{1,2})?$/.test(cleaned)) {
@@ -502,8 +546,11 @@ export function AuditLedger({
   onToggleFinding,
   onSetFindingsSelected,
   onSelectAllFindings,
+  onSelectPricingOnly,
+  onSelectBillingChecks,
   onClearAllFindings,
   onAddItem,
+  onUpdateItem,
   onRemoveItem,
   scanTelemetry = null,
   sourceNote = null,
@@ -511,11 +558,13 @@ export function AuditLedger({
   const [filter, setFilter] = useState<LedgerFilter>("all");
   const [expandedItemId, setExpandedItemId] = useState<string | null>(null);
   const [addLineOpen, setAddLineOpen] = useState(false);
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [showStickyBar, setShowStickyBar] = useState(false);
+  const [inActionKit, setInActionKit] = useState(false);
   const summaryRef = useRef<HTMLElement>(null);
 
-  // Add-line form state (prefilled from the active bill's first line).
+  // Add/edit line form state (prefilled from the active bill's first line).
   const [newDate, setNewDate] = useState(
     () => report.items[0]?.serviceDate ?? "",
   );
@@ -524,6 +573,10 @@ export function AuditLedger({
   const [newBilled, setNewBilled] = useState("");
   const [newQuantity, setNewQuantity] = useState("1");
   const [newModifier, setNewModifier] = useState("");
+  const [newProviderType, setNewProviderType] =
+    useState<ProviderTypeValue>("");
+  const [newNetworkStatus, setNewNetworkStatus] =
+    useState<NetworkStatusValue>("unknown");
   const [addError, setAddError] = useState<string | null>(null);
 
   // Show the sticky savings bar only after the KPI cards leave the viewport.
@@ -564,6 +617,29 @@ export function AuditLedger({
     };
   }, []);
 
+  // Track whether the Action Kit is currently in view to flip the sticky CTA.
+  useEffect(() => {
+    const target = document.getElementById("action-kit");
+    if (!target || typeof IntersectionObserver === "undefined") {
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (entry) {
+          setInActionKit(entry.isIntersecting);
+        }
+      },
+      {
+        rootMargin: "-72px 0px -40% 0px",
+        threshold: 0,
+      },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, []);
+
   const findingsByLine = new Map<string, AuditFinding[]>();
   for (const finding of report.findings) {
     const list = findingsByLine.get(finding.lineItemId) ?? [];
@@ -579,6 +655,22 @@ export function AuditLedger({
   const allFindingsSelected =
     totalFindings > 0 && selectedFindingCount === totalFindings;
   const noFindingsSelected = selectedFindingCount === 0;
+  const isReviewedSubtotal = report.totalBasis === "reviewed-subtotal";
+  const flaggedChargeCount = report.items.filter(
+    (item) => (findingsByLine.get(item.id)?.length ?? 0) > 0,
+  ).length;
+  const pricingOnlyIds = report.findings
+    .filter((finding) => finding.type === "markup")
+    .map((finding) => finding.id);
+  const billingCheckIds = report.findings
+    .filter((finding) => finding.type !== "markup")
+    .map((finding) => finding.id);
+  const isExactGroupSelected = (ids: string[]) =>
+    ids.length > 0 &&
+    selectedFindingCount === ids.length &&
+    ids.every((id) => selectedFindingIds.has(id));
+  const pricingOnlySelected = isExactGroupSelected(pricingOnlyIds);
+  const billingChecksSelected = isExactGroupSelected(billingCheckIds);
 
   const filterCounts: Record<LedgerFilter, number> = {
     all: report.items.length,
@@ -647,7 +739,9 @@ export function AuditLedger({
       return;
     }
 
-    if (!newDate.trim()) {
+    // Existing undated charges may stay undated when edited; new lines still
+    // require a date.
+    if (!newDate.trim() && !editingItemId) {
       setAddError("Add a service date for the new line.");
       return;
     }
@@ -678,16 +772,23 @@ export function AuditLedger({
       return;
     }
 
-    const existingIds = new Set(report.items.map((item) => item.id));
-    let nextIdNumber = report.items.length + 1;
-    let id = `manual-${nextIdNumber}`;
-    while (existingIds.has(id)) {
-      nextIdNumber += 1;
+    const editingItem = editingItemId
+      ? report.items.find((item) => item.id === editingItemId) ?? null
+      : null;
+
+    let id = editingItem?.id ?? "";
+    if (!id) {
+      const existingIds = new Set(report.items.map((item) => item.id));
+      let nextIdNumber = report.items.length + 1;
       id = `manual-${nextIdNumber}`;
+      while (existingIds.has(id)) {
+        nextIdNumber += 1;
+        id = `manual-${nextIdNumber}`;
+      }
     }
 
     const description = newDescription.trim() || `CPT ${cptCode}`;
-    const newItem: BillLineItem = {
+    const nextItem: BillLineItem = {
       id,
       serviceDate: newDate,
       cptCode,
@@ -696,22 +797,74 @@ export function AuditLedger({
       quantity,
       billedCents,
     };
+    if (editingItem?.isEmergency !== undefined) {
+      nextItem.isEmergency = editingItem.isEmergency;
+    }
+    if (newProviderType) {
+      nextItem.providerType = newProviderType;
+    }
+    if (newNetworkStatus === "in") {
+      nextItem.inNetwork = true;
+    } else if (newNetworkStatus === "out") {
+      nextItem.inNetwork = false;
+    }
 
-    onAddItem(newItem);
+    if (editingItem) {
+      onUpdateItem(nextItem);
+    } else {
+      onAddItem(nextItem);
+    }
     setAddError(null);
     setAddLineOpen(false);
+    setEditingItemId(null);
     setFilter("all");
-    setExpandedItemId(newItem.id);
+    setExpandedItemId(nextItem.id);
     setNewCpt("");
     setNewDescription("");
     setNewBilled("");
     setNewModifier("");
+    setNewProviderType("");
+    setNewNetworkStatus("unknown");
   };
 
   const handleOpenAddLine = () => {
+    setEditingItemId(null);
     setNewDate(report.items[0]?.serviceDate ?? newDate);
+    setNewCpt("");
+    setNewDescription("");
+    setNewBilled("");
+    setNewQuantity("1");
+    setNewModifier("");
+    setNewProviderType("");
+    setNewNetworkStatus("unknown");
     setAddError(null);
     setAddLineOpen(true);
+  };
+
+  const handleOpenEditLine = (item: BillLineItem) => {
+    setEditingItemId(item.id);
+    setNewDate(item.serviceDate);
+    setNewCpt(item.cptCode);
+    setNewDescription(item.description);
+    setNewBilled(formatCentsForInput(item.billedCents));
+    setNewQuantity(String(item.quantity));
+    setNewModifier(item.modifiers.join(" "));
+    setNewProviderType(item.providerType ?? "");
+    setNewNetworkStatus(
+      item.inNetwork === true
+        ? "in"
+        : item.inNetwork === false
+          ? "out"
+          : "unknown",
+    );
+    setAddError(null);
+    setAddLineOpen(true);
+  };
+
+  const handleCloseLineModal = () => {
+    setAddLineOpen(false);
+    setEditingItemId(null);
+    setAddError(null);
   };
 
   const handleRemoveLine = (itemId: string) => {
@@ -760,6 +913,15 @@ export function AuditLedger({
         </div>
       ) : null}
 
+      {report.importWarnings && report.importWarnings.length > 0 ? (
+        <div className="rounded-xl border border-amber/25 bg-amber-soft/55 px-3.5 py-2.5 text-xs leading-5 text-ink-muted">
+          <span className="font-semibold text-amber">
+            Import review notes:{" "}
+          </span>
+          {report.importWarnings.join(" ")}
+        </div>
+      ) : null}
+
       {/* Ledger heading */}
       <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
@@ -804,23 +966,27 @@ export function AuditLedger({
         className="grid auto-rows-fr grid-cols-2 gap-3 lg:grid-cols-4"
       >
         <SummaryCard
-          label="Total Billed"
+          label={isReviewedSubtotal ? "Reviewed Subtotal" : "Total Billed"}
           value={formatCents(totals.totalBilledCents)}
-          hint={`${report.items.length} itemized line${report.items.length === 1 ? "" : "s"} on the statement`}
+          hint={
+            isReviewedSubtotal
+              ? `${report.items.length} reviewed line${report.items.length === 1 ? "" : "s"} — not a complete statement total`
+              : `${report.items.length} itemized line${report.items.length === 1 ? "" : "s"} on the statement`
+          }
           icon={ReceiptText}
           tone="paper"
         />
         <SummaryCard
-          label="Selected Disputed Reduction"
+          label="Amount to Question"
           value={formatCents(totals.totalFlaggedOverchargeCents)}
-          hint="Live total from the findings you have selected"
+          hint="Selected billing checks and negotiation estimates"
           icon={BadgeDollarSign}
           tone="stamp"
         />
         <SummaryCard
-          label="Target Fair Total"
+          label="Illustrative Negotiation Target"
           value={formatCents(totals.totalFairTargetCents)}
-          hint="Total billed minus the selected reduction"
+          hint="Billed minus selected reductions (illustrative benchmark)"
           icon={Scale}
           tone="verified"
         />
@@ -838,69 +1004,78 @@ export function AuditLedger({
             {selectedFindingCount} / {totalFindings}
           </p>
           <p className="mt-1.5 text-[10px] leading-4 text-ink-muted sm:mt-2 sm:text-xs sm:leading-5">
-            {selectedFindingCount} of {totalFindings} findings selected
+            {totalFindings} findings across {flaggedChargeCount} charges ·{" "}
+            {selectedFindingCount} selected
           </p>
         </div>
       </section>
 
       {/* Sticky mini-savings bar: appears only after the KPI cards scroll away */}
-      <div
-        style={{ top: "var(--bd-header-height, 68px)" }}
-        className="sticky z-30 h-0"
-      >
-        {showStickyBar ? (
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-rule/90 bg-card/95 px-3 py-2.5 shadow-[0_12px_30px_-22px_rgba(20,25,24,0.55)] backdrop-blur-sm sm:flex-nowrap sm:justify-between sm:px-4">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5">
-            <p className="flex items-baseline gap-1.5 whitespace-nowrap">
-              <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-ink-muted">
-                Disputed
-              </span>
-              <span className="mono-tabular text-sm font-bold text-stamp">
-                {formatCents(totals.totalFlaggedOverchargeCents)}
-              </span>
-            </p>
-            <span
-              className="hidden h-4 w-px bg-rule sm:block"
-              aria-hidden="true"
-            />
-            <p className="flex items-baseline gap-1.5 whitespace-nowrap">
-              <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-ink-muted">
-                Fair Target
-              </span>
-              <span className="mono-tabular text-sm font-bold text-verified">
-                {formatCents(totals.totalFairTargetCents)}
-              </span>
-            </p>
-            <span
-              className="hidden h-4 w-px bg-rule sm:block"
-              aria-hidden="true"
-            />
-            <p className="whitespace-nowrap text-xs text-ink-muted">
-              <span className="mono-tabular font-semibold text-ink">
-                {selectedFindingCount} / {totalFindings}
-              </span>{" "}
-              findings
-            </p>
-          </div>
+      {showStickyBar ? (
+        <div
+          style={{ top: "calc(var(--bd-header-height, 68px) + 6px)" }}
+          className="pointer-events-none fixed inset-x-0 z-30 mx-auto w-full max-w-7xl px-3 sm:px-6 lg:px-8"
+        >
+          <div className="pointer-events-auto flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-rule/90 bg-card/95 px-3 py-2.5 shadow-[0_12px_30px_-22px_rgba(20,25,24,0.55)] backdrop-blur-sm sm:flex-nowrap sm:justify-between sm:px-4">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5">
+              <p className="flex items-baseline gap-1.5 whitespace-nowrap">
+                <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-ink-muted">
+                  Amount to Question
+                </span>
+                <span className="mono-tabular text-sm font-bold text-stamp">
+                  {formatCents(totals.totalFlaggedOverchargeCents)}
+                </span>
+              </p>
+              <span
+                className="hidden h-4 w-px bg-rule sm:block"
+                aria-hidden="true"
+              />
+              <p className="flex items-baseline gap-1.5 whitespace-nowrap">
+                <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-ink-muted">
+                  Negotiation Target
+                </span>
+                <span className="mono-tabular text-sm font-bold text-verified">
+                  {formatCents(totals.totalFairTargetCents)}
+                </span>
+              </p>
+              <span
+                className="hidden h-4 w-px bg-rule sm:block"
+                aria-hidden="true"
+              />
+              <p className="whitespace-nowrap text-xs text-ink-muted">
+                <span className="mono-tabular font-semibold text-ink">
+                  {selectedFindingCount} / {totalFindings}
+                </span>{" "}
+                findings
+              </p>
+            </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              const target = document.getElementById("action-kit");
-              if (target) {
-                target.scrollIntoView({ behavior: "smooth", block: "start" });
-              }
-            }}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-stamp/30 bg-stamp-soft px-3 py-1.5 text-xs font-semibold text-stamp transition hover:border-stamp/50 hover:bg-stamp-soft/70"
-          >
-            Jump to Action Kit <span aria-hidden="true">↓</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                const targetId = inActionKit
+                  ? "itemized-receipt"
+                  : "action-kit";
+                document
+                  .getElementById(targetId)
+                  ?.scrollIntoView({ behavior: "smooth", block: "start" });
+              }}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-stamp/30 bg-stamp-soft px-3 py-1.5 text-xs font-semibold text-stamp transition hover:border-stamp/50 hover:bg-stamp-soft/70"
+            >
+              {inActionKit ? "Back to Charges ↑" : "Jump to Action Kit ↓"}
+            </button>
+          </div>
         </div>
-        ) : null}
-      </div>
+      ) : null}
 
       {/* Receipt card */}
-      <section className="overflow-hidden rounded-2xl border border-rule bg-card shadow-[0_20px_55px_-38px_rgba(20,25,24,0.45)]">
+      <section
+        id="itemized-receipt"
+        style={{
+          scrollMarginTop: "calc(var(--bd-header-height, 68px) + 84px)",
+        }}
+        className="overflow-hidden rounded-2xl border border-rule bg-card shadow-[0_20px_55px_-38px_rgba(20,25,24,0.45)]"
+      >
         <div className="border-b border-rule bg-paper/45 px-4 py-3.5 sm:px-5">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div>
@@ -913,14 +1088,48 @@ export function AuditLedger({
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-muted">
+                Select
+              </span>
               <button
                 type="button"
                 onClick={onSelectAllFindings}
-                disabled={allFindingsSelected || totalFindings === 0}
-                className="rounded-md border border-rule bg-card px-2.5 py-1.5 text-[11px] font-semibold text-ink transition hover:border-stamp/40 hover:bg-paper disabled:cursor-not-allowed disabled:opacity-40"
+                aria-pressed={allFindingsSelected}
+                disabled={totalFindings === 0}
+                className={`rounded-md border px-2.5 py-1.5 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                  allFindingsSelected
+                    ? "border-ink bg-ink text-card"
+                    : "border-rule bg-card text-ink-muted hover:border-stamp/35 hover:text-ink"
+                }`}
               >
-                Select all
+                All
+              </button>
+              <button
+                type="button"
+                onClick={onSelectBillingChecks}
+                aria-pressed={billingChecksSelected}
+                disabled={billingCheckIds.length === 0}
+                className={`rounded-md border px-2.5 py-1.5 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                  billingChecksSelected
+                    ? "border-ink bg-ink text-card"
+                    : "border-rule bg-card text-ink-muted hover:border-stamp/35 hover:text-ink"
+                }`}
+              >
+                Billing checks
+              </button>
+              <button
+                type="button"
+                onClick={onSelectPricingOnly}
+                aria-pressed={pricingOnlySelected}
+                disabled={pricingOnlyIds.length === 0}
+                className={`rounded-md border px-2.5 py-1.5 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                  pricingOnlySelected
+                    ? "border-ink bg-ink text-card"
+                    : "border-rule bg-card text-ink-muted hover:border-stamp/35 hover:text-ink"
+                }`}
+              >
+                Pricing only
               </button>
               <button
                 type="button"
@@ -1002,7 +1211,7 @@ export function AuditLedger({
           <>
             {/* Desktop ruled-paper table */}
             <div className="hidden overflow-x-auto lg:block">
-              <table className="w-full min-w-[1080px] border-collapse text-left">
+              <table className="w-full min-w-[1120px] border-collapse text-left">
                 <thead>
                   <tr className="border-b border-rule bg-paper/30 text-[10px] uppercase tracking-[0.16em] text-ink-muted">
                     <th scope="col" className="w-10 px-3 py-3 font-semibold">
@@ -1033,13 +1242,16 @@ export function AuditLedger({
                       scope="col"
                       className="px-3 py-3 text-right font-semibold"
                     >
-                      Fair target
+                      Negotiation target
                     </th>
                     <th
                       scope="col"
                       className="px-3 py-3 text-right font-semibold"
                     >
                       Flags
+                    </th>
+                    <th scope="col" className="w-9 px-2 py-3">
+                      <span className="sr-only">Edit line</span>
                     </th>
                     <th scope="col" className="w-9 px-2 py-3">
                       <span className="sr-only">Remove line</span>
@@ -1156,9 +1368,29 @@ export function AuditLedger({
                                   />
                                 ))
                               ) : (
-                                <FlagPill type="fair" />
+                                <FlagPill
+                                  type={
+                                    medicareTotal !== null
+                                      ? "fair"
+                                      : "no-reference"
+                                  }
+                                />
                               )}
                             </div>
+                          </td>
+                          <td className="px-2 py-3.5 text-right">
+                            <button
+                              type="button"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                handleOpenEditLine(item);
+                              }}
+                              aria-label={`Edit ${item.cptCode} — ${item.description}`}
+                              title="Edit line"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-ink-muted transition hover:border-ink/20 hover:bg-paper hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stamp/35"
+                            >
+                              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
                           </td>
                           <td className="px-2 py-3.5 text-right">
                             <button
@@ -1186,7 +1418,7 @@ export function AuditLedger({
 
                         {isExpanded ? (
                           <tr className="border-b border-rule bg-paper/35">
-                            <td colSpan={10} className="px-4 pb-5 pt-2 sm:px-5">
+                            <td colSpan={11} className="px-4 pb-5 pt-2 sm:px-5">
                               <RedPenDetailPanel
                                 item={item}
                                 findings={findings}
@@ -1285,7 +1517,7 @@ export function AuditLedger({
                           </div>
                           <div>
                             <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-ink-muted">
-                              Fair target
+                              Negotiation target
                             </p>
                             <p
                               className={`mono-tabular mt-0.5 text-sm font-semibold ${
@@ -1306,13 +1538,28 @@ export function AuditLedger({
                                 />
                               ))
                             ) : (
-                              <FlagPill type="fair" />
+                              <FlagPill
+                                type={
+                                  medicareTotal !== null
+                                    ? "fair"
+                                    : "no-reference"
+                                }
+                              />
                             )}
                           </div>
                         </div>
                       </button>
 
                       <div className="flex shrink-0 flex-col gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditLine(item)}
+                          aria-label={`Edit ${item.cptCode} — ${item.description}`}
+                          title="Edit line"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-rule bg-paper/60 text-ink-muted transition hover:border-ink/20 hover:bg-paper hover:text-ink"
+                        >
+                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleRemoveLine(item.id)}
@@ -1394,9 +1641,13 @@ export function AuditLedger({
                   without modifier 59 or XE.
                 </li>
                 <li>
-                  <strong className="text-ink">No Surprises Act:</strong>{" "}
+                  <strong className="text-ink">
+                    Potential billing protection:
+                  </strong>{" "}
                   out-of-network emergency care or ancillary services at an
-                  in-network facility; fair target = 200% of Medicare (35% of
+                  in-network facility may be subject to No Surprises Act
+                  protections; verify eligibility and coverage with the
+                  provider and insurer. Fair target = 200% of Medicare (35% of
                   billed when no benchmark exists).
                 </li>
                 <li>
@@ -1482,12 +1733,16 @@ export function AuditLedger({
         </div>
       </Modal>
 
-      {/* Add Line Item modal */}
+      {/* Add / Edit Line Item modal */}
       <Modal
         open={addLineOpen}
-        onClose={() => setAddLineOpen(false)}
-        title="Add Line Item"
-        subtitle="Add a charge from a paper bill. The audit re-runs as soon as you add it."
+        onClose={handleCloseLineModal}
+        title={editingItemId ? "Edit Line Item" : "Add Line Item"}
+        subtitle={
+          editingItemId
+            ? "Update this charge, provider details, or service date. The audit re-runs as soon as you save."
+            : "Add a charge from a paper bill. The audit re-runs as soon as you add it."
+        }
         size="md"
       >
         <form onSubmit={handleAddLine} noValidate>
@@ -1626,6 +1881,49 @@ export function AuditLedger({
                 className={`${FIELD_CLASS} mono-tabular uppercase`}
               />
             </div>
+
+            <div className="col-span-1 sm:col-span-3">
+              <label
+                htmlFor="add-line-provider-type"
+                className="mb-1.5 block text-xs font-semibold text-ink"
+              >
+                Provider type
+              </label>
+              <select
+                id="add-line-provider-type"
+                value={newProviderType}
+                onChange={(event) =>
+                  setNewProviderType(event.target.value as ProviderTypeValue)
+                }
+                className={FIELD_CLASS}
+              >
+                <option value="">Unknown</option>
+                <option value="facility">Facility</option>
+                <option value="physician">Physician</option>
+                <option value="ancillary">Ancillary</option>
+              </select>
+            </div>
+
+            <div className="col-span-1 sm:col-span-3">
+              <label
+                htmlFor="add-line-network"
+                className="mb-1.5 block text-xs font-semibold text-ink"
+              >
+                Provider network status
+              </label>
+              <select
+                id="add-line-network"
+                value={newNetworkStatus}
+                onChange={(event) =>
+                  setNewNetworkStatus(event.target.value as NetworkStatusValue)
+                }
+                className={FIELD_CLASS}
+              >
+                <option value="unknown">Unknown</option>
+                <option value="in">In-network</option>
+                <option value="out">Out-of-network</option>
+              </select>
+            </div>
           </div>
 
           {addError ? (
@@ -1649,7 +1947,7 @@ export function AuditLedger({
             <div className="flex shrink-0 justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setAddLineOpen(false)}
+                onClick={handleCloseLineModal}
                 className="rounded-lg border border-rule bg-card px-3.5 py-2.5 text-sm font-semibold text-ink transition hover:border-stamp/40 hover:bg-paper"
               >
                 Cancel
@@ -1658,8 +1956,12 @@ export function AuditLedger({
                 type="submit"
                 className="inline-flex items-center justify-center gap-2 rounded-lg border border-stamp bg-stamp px-4 py-2.5 text-sm font-semibold text-white shadow-[0_10px_24px_-16px_rgba(200,55,45,0.9)] transition hover:bg-stamp/90"
               >
-                <Plus className="h-4 w-4" aria-hidden="true" />
-                Add line &amp; re-audit
+                {editingItemId ? (
+                  <Pencil className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                )}
+                {editingItemId ? "Save changes & re-audit" : "Add line & re-audit"}
               </button>
             </div>
           </div>

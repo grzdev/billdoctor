@@ -189,11 +189,18 @@ export function FireworksBoostBar({
           className="mt-0.5 h-3.5 w-3.5 shrink-0 text-verified"
           aria-hidden="true"
         />
-        <p>
-          Key stays in React state and this tab&apos;s sessionStorage, and is
-          sent only to api.fireworks.ai. It is never hardcoded or sent anywhere
-          else.
-        </p>
+        <div className="space-y-1">
+          <p className="font-semibold text-ink">
+            Your bill stays on this device by default. Enabling optional
+            Fireworks AI sends only the selected bill text/findings to
+            Fireworks.
+          </p>
+          <p>
+            Key stays in React state and this tab&apos;s sessionStorage, and is
+            sent only to api.fireworks.ai. It is never hardcoded or sent
+            anywhere else.
+          </p>
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center justify-end gap-2 border-t border-rule pt-4">

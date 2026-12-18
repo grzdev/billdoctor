@@ -1,26 +1,77 @@
 import type { BillLineItem } from "../types/bill";
 
+// ── Parser result types ──────────────────────────────────────────────────
+
+export interface ParsedCreditLine {
+  id: string;
+  lineNumber: number;
+  rawText: string;
+  serviceDate: string;
+  cptCode?: string;
+  modifiers: string[];
+  description: string;
+  /** Signed integer cents; always negative for credits/adjustments. */
+  amountCents: number;
+}
+
+export interface ParsedUnrecognizedLine {
+  id: string;
+  lineNumber: number;
+  rawText: string;
+  serviceDate: string;
+  description: string;
+  /** Positive integer cents from a line that could not be classified as a charge. */
+  amountCents: number;
+  reason: string;
+}
+
+export interface ParsedBillResult {
+  items: BillLineItem[];
+  credits: ParsedCreditLine[];
+  unrecognizedLines: ParsedUnrecognizedLine[];
+}
+
 // ── Shared parsing helpers ───────────────────────────────────────────────
 
-const CPT_CODE_PATTERN = /^(?:\d{5}|[A-Z]\d{4})$/;
+const CREDIT_KEYWORD_PATTERN = /\b(?:credit|refund|adjustment|discount)\b/i;
+const SUMMARY_LINE_PATTERN =
+  /^(?:grand\s+total|total|subtotal|sub-total|balance(?:\s+due)?|amount\s+due|statement\s+total|invoice\s+total)\b/i;
 
 /**
- * Convert a currency-ish string to integer cents.
+ * Convert a currency-ish string to signed integer cents.
  * Strips "$", commas, and whitespace, then rounds Number(value) * 100.
- * Returns null when the cell is not a valid finite number.
+ * Parentheses and leading minus signs produce negative values.
  */
 function parseCents(raw: string): number | null {
-  let cleaned = raw.trim().replace(/[$,\s]/g, "");
+  let cleaned = raw
+    .trim()
+    .replace(/\b(?:credit|refund|adjustment|discount)\b/gi, " ")
+    .replace(/[$,\s]/g, "")
+    .replace(/[−–—]/g, "-");
+
   if (cleaned.length === 0) {
     return null;
   }
 
+  let negative = false;
+
   // Support accounting-style negatives such as "($125.00)".
   if (cleaned.startsWith("(") && cleaned.endsWith(")")) {
-    cleaned = `-${cleaned.slice(1, -1)}`;
+    negative = true;
+    cleaned = cleaned.slice(1, -1);
   }
 
-  if (!/^-?\d+(?:\.\d+)?$/.test(cleaned)) {
+  // Support leading minus, trailing minus ("200.00-"), or both.
+  if (cleaned.startsWith("-")) {
+    negative = true;
+    cleaned = cleaned.slice(1);
+  }
+  if (cleaned.endsWith("-")) {
+    negative = true;
+    cleaned = cleaned.slice(0, -1);
+  }
+
+  if (!/^\d+(?:\.\d+)?$/.test(cleaned)) {
     return null;
   }
 
@@ -29,7 +80,7 @@ function parseCents(raw: string): number | null {
     return null;
   }
 
-  return Math.round(value * 100);
+  return Math.round(value * 100) * (negative ? -1 : 1);
 }
 
 /** Normalize YYYY-MM-DD and MM/DD/YYYY (or M/D/YYYY) to ISO YYYY-MM-DD. */
@@ -54,14 +105,52 @@ function normalizeDate(raw: string): string {
   return trimmed;
 }
 
-function extractCptCode(raw: string): string | null {
-  const trimmed = raw.trim().replace(/^["']|["']$/g, "").toUpperCase();
-  if (CPT_CODE_PATTERN.test(trimmed)) {
-    return trimmed;
+function uniqueModifiers(modifiers: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of modifiers) {
+    const modifier = raw
+      .trim()
+      .replace(/^[-–—]+/, "")
+      .toUpperCase();
+    if (modifier.length > 0 && !seen.has(modifier)) {
+      seen.add(modifier);
+      result.push(modifier);
+    }
+  }
+  return result;
+}
+
+/**
+ * Parse a CPT/HCPCS code plus any attached hyphenated modifiers, e.g.
+ * "84484-91" -> { cptCode: "84484", inlineModifiers: ["91"] }.
+ */
+function parseCodeAndModifiers(
+  raw: string,
+): { cptCode: string; inlineModifiers: string[] } | null {
+  const trimmed = raw.trim().replace(/^["']|["']$/g, "");
+  if (trimmed.length === 0) {
+    return null;
   }
 
-  const match = /\b(\d{5}|[A-Z]\d{4})\b/.exec(trimmed);
-  return match?.[1] ?? null;
+  // Never treat currency or decimal money strings as CPT/HCPCS codes.
+  if (/[$−–—]/.test(trimmed) || /\d[\d,]*\.\d{2}/.test(trimmed)) {
+    return null;
+  }
+
+  const match =
+    /(?<![\w,.])(\d{5}|[A-Z]\d{4})((?:-[A-Z0-9]{1,4})+)?(?![\w,.])/i.exec(
+      trimmed,
+    );
+  if (!match?.[1]) {
+    return null;
+  }
+
+  const cptCode = match[1].toUpperCase();
+  const inlineModifiers = uniqueModifiers(
+    (match[2] ?? "").split("-").filter(Boolean),
+  );
+  return { cptCode, inlineModifiers };
 }
 
 function parseModifiers(raw: string): string[] {
@@ -70,29 +159,48 @@ function parseModifiers(raw: string): string[] {
     return [];
   }
 
-  return trimmed
-    .split(/[,\s;/|]+/)
-    .map((part) => part.trim().replace(/^[-–—]+/, "").toUpperCase())
-    .filter((part) => part.length > 0);
+  return uniqueModifiers(trimmed.split(/[,\s;/|]+/));
+}
+
+function extractQuantityFromText(text: string): number | null {
+  const labeled = /\b(?:qty|quantity)\s*[:=]?\s*(\d{1,4})\b/i.exec(text);
+  const prefixed = /(?:^|[\s(])[x×]\s*(\d{1,4})\b/i.exec(text);
+  const suffixed = /\b(\d{1,4})\s*[x×]\b/i.exec(text);
+
+  for (const match of [labeled, prefixed, suffixed]) {
+    if (match?.[1]) {
+      const value = Number(match[1]);
+      if (Number.isFinite(value) && value > 0) {
+        return Math.round(value);
+      }
+    }
+  }
+  return null;
+}
+
+function stripQuantityTokens(text: string): string {
+  return text
+    .replace(/\b(?:qty|quantity)\s*[:=]?\s*\d{1,4}\b/gi, " ")
+    .replace(/(^|\s)[x×]\s*\d{1,4}\b/gi, " ")
+    .replace(/\b\d{1,4}\s*[x×]\b/gi, " ");
 }
 
 function parseQuantity(raw: string): number {
-  const cleaned = raw.trim().replace(/[,\s]/g, "");
-  if (cleaned.length === 0) {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
     return 1;
   }
 
-  const match = /-?\d+(?:\.\d+)?/.exec(cleaned);
-  if (!match) {
-    return 1;
+  const value = Number(trimmed.replace(/[,\s]/g, ""));
+  if (Number.isFinite(value) && value > 0) {
+    return Math.max(1, Math.round(value));
   }
 
-  const value = Number(match[0]);
-  if (!Number.isFinite(value) || value <= 0) {
-    return 1;
-  }
+  return extractQuantityFromText(trimmed) ?? 1;
+}
 
-  return Math.max(1, Math.round(value));
+function isSummaryOrHeaderLine(line: string): boolean {
+  return SUMMARY_LINE_PATTERN.test(line.trim());
 }
 
 // ── CSV / TSV itemized-bill parser ───────────────────────────────────────
@@ -185,10 +293,12 @@ function normalizeHeader(value: string): string {
     .trim();
 }
 
-function findColumn(normalizedHeaders: readonly string[], key: ColumnKey): number {
+function findColumn(
+  normalizedHeaders: readonly string[],
+  key: ColumnKey,
+): number {
   const aliases = HEADER_ALIASES[key];
 
-  // Exact normalized alias first.
   for (let index = 0; index < normalizedHeaders.length; index += 1) {
     const header = normalizedHeaders[index] ?? "";
     if (aliases.includes(header)) {
@@ -196,7 +306,6 @@ function findColumn(normalizedHeaders: readonly string[], key: ColumnKey): numbe
     }
   }
 
-  // Tolerant fallbacks for decorated headers (e.g. "Billed Amount USD").
   for (let index = 0; index < normalizedHeaders.length; index += 1) {
     const header = normalizedHeaders[index] ?? "";
     if (header.length === 0) {
@@ -251,7 +360,8 @@ function findColumn(normalizedHeaders: readonly string[], key: ColumnKey): numbe
 }
 
 function detectDelimiter(text: string): "," | "\t" {
-  const firstLine = text.split(/\r?\n/).find((line) => line.trim() !== "") ?? "";
+  const firstLine =
+    text.split(/\r?\n/).find((line) => line.trim() !== "") ?? "";
   let commas = 0;
   let tabs = 0;
   let inQuotes = false;
@@ -409,13 +519,20 @@ function locateCsvStructure(
 
 /**
  * Parse a comma- or tab-separated itemized bill with flexible headers.
- * Recognizes date/DOS, CPT/code/HCPCS, modifier(s), description, qty/units,
- * and amount/charge/billed columns. Returns exact integer-cent line items.
+ * Recognized positive service charges become `items`, negative/credit rows
+ * become `credits`, and dollar-bearing rows without a valid CPT/HCPCS code
+ * become `unrecognizedLines` instead of being silently dropped.
  */
-export function parseCsvBill(csvText: string): BillLineItem[] {
+export function parseCsvBill(csvText: string): ParsedBillResult {
+  const empty: ParsedBillResult = {
+    items: [],
+    credits: [],
+    unrecognizedLines: [],
+  };
+
   const text = csvText.replace(/^\uFEFF/, "");
   if (text.trim().length === 0) {
-    return [];
+    return empty;
   }
 
   const preferredDelimiter = detectDelimiter(text);
@@ -426,7 +543,7 @@ export function parseCsvBill(csvText: string): BillLineItem[] {
     locateCsvStructure(text, fallbackDelimiter);
 
   if (!structure) {
-    return [];
+    return empty;
   }
 
   const { rows, headerRowIndex, headerCount, columns } = structure;
@@ -439,121 +556,357 @@ export function parseCsvBill(csvText: string): BillLineItem[] {
   };
 
   const items: BillLineItem[] = [];
+  const credits: ParsedCreditLine[] = [];
+  const unrecognizedLines: ParsedUnrecognizedLine[] = [];
 
-  for (let rowIndex = headerRowIndex + 1; rowIndex < rows.length; rowIndex += 1) {
+  for (
+    let rowIndex = headerRowIndex + 1;
+    rowIndex < rows.length;
+    rowIndex += 1
+  ) {
     const rawRow = rows[rowIndex];
     if (!rawRow) {
       continue;
     }
 
     const row = fitRowToHeaders(rawRow, headerCount, columns.billed);
+    const rawText = rawRow.join(" | ").trim();
+    const lineNumber = rowIndex + 1;
+    const codeCell = cellAt(row, columns.cptCode).trim();
+    const descriptionCell = cellAt(row, columns.description).trim();
+    const rowText = rawRow.join(" ").trim();
 
-    const cptCode = extractCptCode(cellAt(row, columns.cptCode));
-    if (!cptCode) {
+    if (isSummaryOrHeaderLine(rowText)) {
       continue;
     }
 
-    const billedCents = parseCents(cellAt(row, columns.billed));
-    if (billedCents === null) {
+    const billedCell = cellAt(row, columns.billed);
+    const signedCents = parseCents(billedCell);
+    if (signedCents === null) {
+      const amountTokens = findRawAmounts(billedCell);
+      const firstAmount = amountTokens[0];
+      if (amountTokens.length > 1 && firstAmount) {
+        unrecognizedLines.push({
+          id: `csv-unrecognized-${unrecognizedLines.length + 1}`,
+          lineNumber,
+          rawText,
+          serviceDate: normalizeDate(cellAt(row, columns.serviceDate)),
+          description:
+            descriptionCell || codeCell || "Unrecognized line",
+          amountCents: firstAmount.magnitudeCents,
+          reason: "Multiple monetary amounts on line — manual review required",
+        });
+      }
       continue;
     }
 
-    const description = cellAt(row, columns.description).trim();
-    const modifiers = parseModifiers(cellAt(row, columns.modifiers));
-    const quantity = parseQuantity(cellAt(row, columns.quantity));
+    const codeInfo = parseCodeAndModifiers(codeCell);
+    const modifiers = uniqueModifiers([
+      ...(codeInfo?.inlineModifiers ?? []),
+      ...parseModifiers(cellAt(row, columns.modifiers)),
+    ]);
+    const quantityCell = cellAt(row, columns.quantity).trim();
+    const quantity =
+      quantityCell.length > 0
+        ? parseQuantity(quantityCell)
+        : extractQuantityFromText(descriptionCell) ?? 1;
     const serviceDate = normalizeDate(cellAt(row, columns.serviceDate));
+    const isCredit =
+      signedCents < 0 ||
+      CREDIT_KEYWORD_PATTERN.test(descriptionCell) ||
+      CREDIT_KEYWORD_PATTERN.test(codeCell);
+
+    if (isCredit) {
+      const description =
+        descriptionCell ||
+        codeCell ||
+        "Credit / adjustment";
+      const credit: ParsedCreditLine = {
+        id: `csv-credit-${credits.length + 1}`,
+        lineNumber,
+        rawText,
+        serviceDate,
+        modifiers,
+        description,
+        amountCents: -Math.abs(signedCents),
+      };
+      if (codeInfo) {
+        credit.cptCode = codeInfo.cptCode;
+      }
+      credits.push(credit);
+      continue;
+    }
+
+    if (!codeInfo) {
+      unrecognizedLines.push({
+        id: `csv-unrecognized-${unrecognizedLines.length + 1}`,
+        lineNumber,
+        rawText,
+        serviceDate,
+        description:
+          descriptionCell || codeCell || "Unrecognized line",
+        amountCents: signedCents,
+        reason: "No valid 5-character CPT/HCPCS code found",
+      });
+      continue;
+    }
 
     items.push({
       id: `csv-${items.length + 1}`,
       serviceDate,
-      cptCode,
+      cptCode: codeInfo.cptCode,
       modifiers,
-      description: description.length > 0 ? description : "Itemized charge",
+      description:
+        descriptionCell.length > 0 ? descriptionCell : "Itemized charge",
       quantity,
-      billedCents,
+      billedCents: signedCents,
     });
   }
 
-  return items;
+  return { items, credits, unrecognizedLines };
 }
 
 // ── Raw itemized-text parser ─────────────────────────────────────────────
 
-const RAW_CODE_PATTERN = /\b([0-9]{5}|[A-Z][0-9]{4})\b/i;
+const RAW_CODE_PATTERN =
+  /(?<![\w,.])([0-9]{5}|[A-Z][0-9]{4})((?:-[A-Z0-9]{1,4})+)?(?![\w,.])/i;
 const RAW_DATE_PATTERN =
   /\b(\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{4})\b/;
-const RAW_AMOUNT_PATTERN =
-  /(?:^|[^\d,])(\$?\d[\d,]*\.\d{2})(?!\d)/;
+
+// Monetary token matcher:
+// - parentheses: ($200.00), (200.00), ($55)
+// - dollar amounts: $1,650.00, $55, -$200.00, −$200.00, $200.00-, $200.00−
+// - non-dollar decimal amounts: 1,650.00, 200.00-, −200.00
+// Bare whole numbers (dates, CPT codes, quantities) are never matched as money.
+const MINUS_CLASS = "\\-\\u2212\\u2013\\u2014";
+const RAW_AMOUNT_GLOBAL_PATTERN = new RegExp(
+  `(?<![\\d.,])(?:\\(\\s*[${MINUS_CLASS}]?\\s*\\$?\\s*[${MINUS_CLASS}]?\\s*(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d{2})?\\s*[${MINUS_CLASS}]?\\s*\\)|[${MINUS_CLASS}]?\\s*\\$\\s*[${MINUS_CLASS}]?\\s*(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d{2})?(?:\\s*[${MINUS_CLASS}])?|[${MINUS_CLASS}]?\\s*(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}(?:\\s*[${MINUS_CLASS}])?)(?![\\d,])`,
+  "g",
+);
+
+interface RawAmountInfo {
+  amountText: string;
+  magnitudeCents: number;
+  isNegative: boolean;
+  creditKeyword: boolean;
+  index: number;
+  length: number;
+}
+
+function parseRawAmountToken(
+  token: string,
+  line: string,
+  index: number,
+): RawAmountInfo | null {
+  const amountText = token.trim();
+  if (amountText.length === 0) {
+    return null;
+  }
+
+  const parenthesized =
+    amountText.startsWith("(") && amountText.endsWith(")");
+  const inner = parenthesized ? amountText.slice(1, -1) : amountText;
+  const hasMinusSign = /[-\u2212\u2013\u2014]/.test(inner);
+  const cleaned = inner.replace(/[-\u2212\u2013\u2014$(),\s]/g, "");
+
+  if (!/^\d+(?:\.\d{1,2})?$/.test(cleaned)) {
+    return null;
+  }
+
+  const numeric = Number(cleaned);
+  if (!Number.isFinite(numeric)) {
+    return null;
+  }
+
+  const magnitudeCents = Math.round(numeric * 100);
+  const creditKeyword = CREDIT_KEYWORD_PATTERN.test(line);
+  const isNegative = parenthesized || hasMinusSign || creditKeyword;
+
+  return {
+    amountText,
+    magnitudeCents,
+    isNegative,
+    creditKeyword,
+    index,
+    length: token.length,
+  };
+}
+
+function findRawAmounts(line: string): RawAmountInfo[] {
+  const results: RawAmountInfo[] = [];
+  for (const match of line.matchAll(RAW_AMOUNT_GLOBAL_PATTERN)) {
+    const index = match.index ?? 0;
+    const token = match[0];
+    const info = parseRawAmountToken(token, line, index);
+    if (info) {
+      results.push(info);
+    }
+  }
+  return results;
+}
+
+function maskAmountTokens(
+  line: string,
+  amounts: readonly RawAmountInfo[],
+): string {
+  let masked = line;
+  for (const amount of [...amounts].sort((a, b) => b.index - a.index)) {
+    masked =
+      masked.slice(0, amount.index) +
+      " ".repeat(amount.length) +
+      masked.slice(amount.index + amount.length);
+  }
+  return masked;
+}
+
+function stripListPrefix(rawLine: string): string {
+  const trimmed = rawLine.trim();
+  const bullet = /^([-*•]+|\d+[.)])\s+/.exec(trimmed);
+  if (!bullet?.[1]) {
+    return trimmed;
+  }
+
+  const rest = trimmed.slice(bullet[0].length);
+  // Keep a leading minus when it is part of a negative dollar amount.
+  if (
+    bullet[1] === "-" &&
+    /^(?:\$|\d[\d,]*\.\d{2}|\(\s*\$?\s*\d)/.test(rest)
+  ) {
+    return trimmed;
+  }
+  return rest.trim();
+}
 
 /**
- * Extract line items from pasted or PDF-extracted itemized bill text.
- * A parseable line contains a 5-character CPT/HCPCS code and a dollar amount
- * with two decimal places; a date and description are captured when present.
+ * Extract line items, credits, and unrecognized dollar-bearing lines from
+ * pasted or PDF-extracted itemized bill text.
+ *
+ * - Hyphenated codes like `84484-91` become cptCode 84484 + modifier 91.
+ * - Explicit quantities (`qty 3`, `x3`, `Qty: 3`) are honored.
+ * - Negative amounts and credit/adjustment rows are kept as credits, never
+ *   flipped into positive charges.
+ * - Dollar-bearing lines with no CPT/HCPCS code are returned in
+ *   `unrecognizedLines` for Import Review instead of being dropped.
  */
-export function parseRawBillText(rawText: string): BillLineItem[] {
+export function parseRawBillText(rawText: string): ParsedBillResult {
   const items: BillLineItem[] = [];
+  const credits: ParsedCreditLine[] = [];
+  const unrecognizedLines: ParsedUnrecognizedLine[] = [];
   const lines = rawText.split(/\r?\n/);
 
-  for (const rawLine of lines) {
-    const line = rawLine
-      .replace(/^\s*(?:[-*•]+|\d+[.)])\s+/, "")
-      .trim();
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const rawLine = lines[lineIndex] ?? "";
+    const lineNumber = lineIndex + 1;
+    const line = stripListPrefix(rawLine);
 
     if (line.length === 0) {
       continue;
     }
 
-    // Summary rows can contain a CPT reference and a total; they are not line items.
-    if (/^(?:grand\s+total|total|subtotal|sub-total|balance(?:\s+due)?|amount\s+due)\b/i.test(line)) {
+    if (isSummaryOrHeaderLine(line)) {
       continue;
     }
 
-    const codeMatch = RAW_CODE_PATTERN.exec(line);
-    if (!codeMatch?.[1]) {
-      continue;
-    }
-
-    const amountMatch = RAW_AMOUNT_PATTERN.exec(line);
-    if (!amountMatch?.[1]) {
-      continue;
-    }
-
-    const billedCents = parseCents(amountMatch[1]);
-    if (billedCents === null) {
+    const amountInfos = findRawAmounts(line);
+    if (amountInfos.length === 0) {
       continue;
     }
 
     const dateMatch = RAW_DATE_PATTERN.exec(line);
     const serviceDate = dateMatch?.[1] ? normalizeDate(dateMatch[1]) : "";
+    // Mask monetary tokens before looking for a CPT/HCPCS code so values like
+    // "$12345.00" can never be misread as code 12345.
+    const lineWithoutAmounts = maskAmountTokens(line, amountInfos);
+    const codeMatch = RAW_CODE_PATTERN.exec(lineWithoutAmounts);
+    const codeInfo = codeMatch?.[1]
+      ? {
+          cptCode: codeMatch[1].toUpperCase(),
+          inlineModifiers: uniqueModifiers(
+            (codeMatch[2] ?? "").split("-").filter(Boolean),
+          ),
+        }
+      : null;
+    const quantity = extractQuantityFromText(line) ?? 1;
 
-    let description = line;
+    let description = lineWithoutAmounts;
     if (dateMatch?.[0]) {
       description = description.replace(dateMatch[0], " ");
     }
-    description = description.replace(codeMatch[0], " ");
-    description = description.replace(amountMatch[1], " ");
-    description = description
-      .replace(/\b(?:qty|quantity)\s*[:=]?\s*\d+\b/gi, " ")
+    if (codeMatch?.[0]) {
+      description = description.replace(codeMatch[0], " ");
+    }
+    description = stripQuantityTokens(description)
       .replace(/\s+/g, " ")
-      .replace(/^[\s\-–—|:;,]+|[\s\-–—|:;,]+$/g, "")
+      .replace(/^[\s\-−–—|:;,]+|[\s\-−–—|:;,]+$/g, "")
       .trim();
 
-    if (description.length === 0) {
-      description = `CPT ${codeMatch[1].toUpperCase()}`;
+    const rawTextLine = rawLine.trim();
+
+    // Multiple monetary amounts on one line are ambiguous — never guess.
+    if (amountInfos.length > 1) {
+      const firstAmount = amountInfos[0];
+      if (!firstAmount) {
+        continue;
+      }
+      unrecognizedLines.push({
+        id: `raw-unrecognized-${unrecognizedLines.length + 1}`,
+        lineNumber,
+        rawText: rawTextLine,
+        serviceDate,
+        description: description || "Unrecognized line",
+        amountCents: firstAmount.magnitudeCents,
+        reason: "Multiple monetary amounts on line — manual review required",
+      });
+      continue;
+    }
+
+    const amountInfo = amountInfos[0];
+    if (!amountInfo) {
+      continue;
+    }
+
+    if (amountInfo.isNegative) {
+      const credit: ParsedCreditLine = {
+        id: `raw-credit-${credits.length + 1}`,
+        lineNumber,
+        rawText: rawTextLine,
+        serviceDate,
+        modifiers: codeInfo?.inlineModifiers ?? [],
+        description: description || "Credit / adjustment",
+        amountCents: -amountInfo.magnitudeCents,
+      };
+      if (codeInfo) {
+        credit.cptCode = codeInfo.cptCode;
+      }
+      credits.push(credit);
+      continue;
+    }
+
+    if (!codeInfo) {
+      unrecognizedLines.push({
+        id: `raw-unrecognized-${unrecognizedLines.length + 1}`,
+        lineNumber,
+        rawText: rawTextLine,
+        serviceDate,
+        description: description || "Unrecognized line",
+        amountCents: amountInfo.magnitudeCents,
+        reason: "No 5-character CPT/HCPCS code found",
+      });
+      continue;
     }
 
     items.push({
       id: `raw-${items.length + 1}`,
       serviceDate,
-      cptCode: codeMatch[1].toUpperCase(),
-      modifiers: [],
-      description,
-      quantity: 1,
-      billedCents,
+      cptCode: codeInfo.cptCode,
+      modifiers: codeInfo.inlineModifiers,
+      description: description || `CPT ${codeInfo.cptCode}`,
+      quantity,
+      billedCents: amountInfo.magnitudeCents,
     });
   }
 
-  return items;
+  return { items, credits, unrecognizedLines };
 }
 
 // ── Client-side PDF text extraction ──────────────────────────────────────
